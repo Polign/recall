@@ -1414,6 +1414,21 @@ class Client:
         self.close()
 
 
+def _moved(position: Position, tool: str, out: Mapping[str, Any]) -> Position:
+    """Where a write leaves the position it carried. A new record is always
+    the next one. A repeated write can return any record, and its answer gives
+    where the records stand, which may be past ones this process has not seen:
+    taking that position would hide that it was rolled back."""
+    turns, actions, state = position.turns, position.actions, position.state
+    if tool == "record_turn" and out.get("seq") == turns + 1:
+        turns += 1
+    elif tool == "begin_action" and out.get("seq") == actions + 1:
+        actions += 1
+    elif tool in ("update_working_state", "agent_milestone") and out.get("version") == state + 1:
+        state += 1
+    return Position(turns, actions, state)
+
+
 class ResumedAgent:
     """An agent this client holds. Its writes are what the next resume reads.
 
@@ -1430,6 +1445,11 @@ class ResumedAgent:
         self._lease_held = context.lease_held
         self._epoch = context.epoch if context.lease_held else 0
         self._position = context.position
+        # Held across a position write: the position it carries, the write,
+        # and the position it leaves. Two threads that both sent the position
+        # from before either write would have the second refused as if the
+        # process had been rolled back.
+        self._position_lock = threading.RLock()
 
     @property
     def lease_held(self) -> bool:
@@ -1446,9 +1466,12 @@ class ResumedAgent:
 
     @property
     def position(self) -> Position | None:
-        """The position of the last answer. Every write this agent makes
-        carries it, and is refused with `RolledBack` when the records have
-        moved past it. None against a server older than 0.26."""
+        """How far through its records this agent has seen: where they stood
+        when it resumed or last caught up, moved on by each of its own writes.
+        Every write that moves it carries it, and is refused with `RolledBack`
+        when the records have moved past it. Reads do not move it, and neither
+        does a repeated write that returns anything but the next record.
+        None against a server older than 0.26."""
         return self._position
 
     def catch_up(self, token_budget: int | None = None) -> SinceReport:
@@ -1458,9 +1481,10 @@ class ResumedAgent:
         again. The agent then carries on from the records' position."""
         if self._position is None:
             raise RecallError("catch_up needs a server that reports positions (recall 0.26 or later)", code="unsupported")
-        report = SinceReport.decode(self._call("agent_since", at=str(self._position), token_budget=token_budget))
-        self._position = report.position
-        return report
+        with self._position_lock:
+            report = SinceReport.decode(self._call("agent_since", at=str(self._position), token_budget=token_budget))
+            self._position = report.position
+            return report
 
     def acquire(self) -> bool:
         """Take the lease after resume(defer_lease=True). Tries once: returns
@@ -1564,21 +1588,25 @@ class ResumedAgent:
         return ReconcileReport(closed=tuple(closed), open=tuple(still))
 
     def _call(self, tool: str, /, **args: Any) -> Any:
+        if tool not in _POSITION_WRITES:
+            return self._send(tool, args)
+        with self._position_lock:
+            if self._position is not None:
+                args["at"] = str(self._position)
+            out = self._send(tool, args)
+            if self._position is not None and isinstance(out, dict):
+                self._position = _moved(self._position, tool, out)
+            return out
+
+    def _send(self, tool: str, args: Mapping[str, Any]) -> Any:
         # Over HTTP the server holds the lease between requests, and the
         # epoch says this client is still the holder it issued it to.
         headers = {"If-Lease": f"{self.agent_id}:{self._epoch}"} if self._epoch else None
-        if tool in _POSITION_WRITES and self._position is not None:
-            args["at"] = str(self._position)
         try:
-            out = self.client._tool(tool, {"agent_id": self.agent_id,
-                                           **{k: v for k, v in args.items() if v is not None}}, headers)
+            return self.client._tool(tool, {"agent_id": self.agent_id,
+                                            **{k: v for k, v in args.items() if v is not None}}, headers)
         except RecallError as exc:
             raise _lease_error(exc) from None
-        if isinstance(out, dict) and tool != "agent_since":
-            position = Position.decode(out.get("position"))
-            if position is not None:
-                self._position = position
-        return out
 
     def update_working_state(self, **fields: Any) -> WorkingState:
         """Supersede the working state. Fields you pass replace the current

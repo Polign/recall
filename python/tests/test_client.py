@@ -264,6 +264,80 @@ class AgentIntegrationTests(unittest.TestCase):
                 self.assertIn("do not do them again", report.briefing)
                 self.assertEqual(stale.record_turn("assistant", "the invoice was already sent").seq, 2)
 
+    def test_only_records_the_agent_has_seen_move_its_position(self):
+        import copy
+
+        def replay_turn(agent):
+            agent.record_turn("assistant", "two", message_id="m-2")
+
+        def replay_begin(agent):
+            agent.begin_action("send_invoice", "external", {}, call_id="call-1")
+
+        def replay_end(agent):
+            agent.end_action(1, "done", "sent")
+
+        # What a restored process does first, and where that leaves it. A
+        # replay that returns the next record is a record it now knows.
+        touches = [
+            (replay_turn, "2.0.0"),
+            (replay_begin, "1.1.0"),
+            (replay_end, "1.0.0"),
+            (lambda a: a.fetch_output("out-a"), "1.0.0"),
+            (lambda a: a.set_pointer("wip", "git_ref", {"repo": "r", "branch": "b"}), "1.0.0"),
+            (lambda a: a.store_output("more"), "1.0.0"),
+            (lambda a: a.refresh(), "1.0.0"),
+            # Not the next turn: turn 2 is still unseen.
+            (lambda a: a.record_turn("assistant", "three", message_id="m-3"), "1.0.0"),
+        ]
+        with self.connect() as client:
+            for touch, want in touches:
+                with self.subTest(want=want, touch=getattr(touch, "__name__", "")):
+                    with client.resume("py-seen-" + os.urandom(4).hex(), lease_ttl=30) as agent:
+                        agent.record_turn("user", "one", message_id="m-1")
+                        restored = copy.copy(agent)  # the snapshot
+                        agent.record_turn("assistant", "two", message_id="m-2")
+                        agent.store_output("long", ref="out-a")
+                        action = agent.begin_action("send_invoice", "external", {}, call_id="call-1")
+                        agent.end_action(action.seq, "done", "sent")
+                        agent.record_turn("assistant", "three", message_id="m-3")
+                        self.assertEqual(str(agent.position), "3.1.0")
+
+                        touch(restored)
+                        self.assertEqual(str(restored.position), want)
+                        with self.assertRaises(RolledBack):
+                            restored.record_turn("assistant", "another way")
+                        report = restored.catch_up()
+                        self.assertEqual(str(report.position), "3.1.0")
+                        self.assertEqual(restored.record_turn("assistant", "caught up").seq, 4)
+
+    def test_replaying_everything_in_order_catches_up(self):
+        import copy
+        with self.connect() as client:
+            with client.resume("py-replay-" + os.urandom(4).hex(), lease_ttl=30) as agent:
+                restored = copy.copy(agent)
+                for each in (agent, restored):
+                    each.record_turn("user", "one", message_id="m-1")
+                    action = each.begin_action("send_invoice", "external", {}, call_id="call-1")
+                    each.end_action(action.seq, "done", "sent")
+                    self.assertEqual(str(each.position), "1.1.0")
+                self.assertEqual(restored.record_turn("assistant", "two").seq, 2)
+                self.assertEqual(restored.update_working_state(goal="g").version, 1)
+                self.assertEqual(restored.milestone("m").version, 2)
+                self.assertEqual(str(restored.position), "2.1.2")
+
+    def test_parallel_writes_are_not_taken_for_a_rollback(self):
+        from concurrent.futures import ThreadPoolExecutor
+        with self.connect() as client:
+            with client.resume("py-parallel-" + os.urandom(4).hex(), lease_ttl=30) as agent:
+                def call(i):
+                    action = agent.begin_action("lookup", "pure", {"i": i}, call_id=f"call-{i}")
+                    agent.record_turn("tool", "ok", "lookup", message_id=f"m-{i}")
+                    return agent.end_action(action.seq, "done", "ok").status
+
+                with ThreadPoolExecutor(8) as pool:
+                    self.assertEqual(list(pool.map(call, range(40))), ["done"] * 40)
+                self.assertEqual(str(agent.position), "40.40.0")
+
     def test_deferred_resume_reads_at_once_and_writes_after_the_lease(self):
         agent_id = "py-agent-" + os.urandom(4).hex()
         crashed = self.connect()

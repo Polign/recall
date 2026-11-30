@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Python: writes made by several threads through one `ResumedAgent` no longer
+  fail with `RolledBack` when nothing was rolled back. Each sent the position
+  from before the others, so all but the first were refused. Parallel durable
+  tool calls in recall-langgraph failed this way.
+- Python: a process restored from an earlier snapshot is told it was rolled
+  back even when it first reads, or repeats a write the ids answer. The client
+  took its position from every answer, so either one moved it past records it
+  had not seen and its next write was accepted. It now moves only to the next
+  record a write of its own returns. `refresh()` no longer moves it either;
+  after `RolledBack`, call `catch_up()`.
+
 ## [0.26.0] - 2026-11-20
 
 ### Added
