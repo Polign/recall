@@ -14,6 +14,14 @@
   had not seen and its next write was accepted. It now moves only to the next
   record a write of its own returns. `refresh()` no longer moves it either;
   after `RolledBack`, call `catch_up()`.
+- State API callers over HTTP should keep their own position instead of
+  taking it from every answer, as the 0.26.0 notes said to. `Recall-Position`
+  is where the records stand, so copying it after a read or a repeated write
+  hides a rollback the same way. Section 3.1 of
+  [the State API](docs/state-api-v1.md) has the rule, and the Agent Substrate
+  demo actor follows it. The server's answers have not changed.
+- The Agent Substrate demo actor no longer sends its invoice for a call that
+  was already open when it began it.
 
 ## [0.26.0] - 2026-11-20
 

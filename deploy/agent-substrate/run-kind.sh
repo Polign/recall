@@ -7,10 +7,10 @@
 #
 #   ./run-kind.sh          build, deploy, run the checks
 #   SKIP_BASE=1 ./run-kind.sh
-#                          only the snapshot checks, 7 to 10
+#                          only the snapshot checks, 7 to 12
 #   ./run-kind.sh clean    remove what the script created
 #
-# Checks 7 to 10 test Recall state across snapshot restores, clones and
+# Checks 7 to 12 test Recall state across snapshot restores, clones and
 # retries (docs/plans/snapshot-compatibility.md). Where Recall does not yet
 # behave as it should they print GAP and carry on, and the script exits 1.
 set -o errexit -o nounset -o pipefail
@@ -46,7 +46,7 @@ stop_proxies() {
 trap 'stop_proxies; rm -f "$ERR"' EXIT
 
 clean() {
-  for a in agent-1 agent-2 agent-3 agent-4 agent-5 agent-6; do ate delete actor "$a" -a "$ATESPACE" >/dev/null 2>&1 || true; done
+  for a in agent-1 agent-2 agent-3 agent-4 agent-5 agent-6 agent-7; do ate delete actor "$a" -a "$ATESPACE" >/dev/null 2>&1 || true; done
   ate delete tag agent-3-tag -a "$ATESPACE" >/dev/null 2>&1 || true
   ate delete actor-template agent -a "$ATESPACE" >/dev/null 2>&1 || true
   k delete namespace recall-demo recall-system --ignore-not-found --wait=true
@@ -108,7 +108,7 @@ WORKER_IMAGE="$(k get workerpools -A -o jsonpath='{.items[0].spec.workerImage}')
 sed "s|WORKER_IMAGE|$WORKER_IMAGE|" workerpool.yaml | k apply -f - >/dev/null
 k -n recall-demo rollout status deploy/recall-demo --timeout=180s >/dev/null 2>&1 || true
 ate get atespace "$ATESPACE" >/dev/null 2>&1 || ate create atespace "$ATESPACE" >/dev/null
-for a in agent-1 agent-2 agent-3 agent-4 agent-5 agent-6; do ate delete actor "$a" -a "$ATESPACE" >/dev/null 2>&1 || true; done
+for a in agent-1 agent-2 agent-3 agent-4 agent-5 agent-6 agent-7; do ate delete actor "$a" -a "$ATESPACE" >/dev/null 2>&1 || true; done
 ate delete tag agent-3-tag -a "$ATESPACE" >/dev/null 2>&1 || true
 ate delete actor-template agent -a "$ATESPACE" >/dev/null 2>&1 || true
 sed "s|ACTOR_IMAGE|$ACTOR_IMAGE|" actor-template.yaml | ate create actor-template -f - >/dev/null
@@ -360,8 +360,69 @@ inproc_case "inproc-a-$RUN" 600 0
 inproc_case "inproc-b-$RUN" 15 20
 [[ "$INPROC" == *'"C"'* ]] || gap "after the lease TTL, the reverted process overwrote turn C"
 
+# harness <actor> <port>: a new actor whose harness has resumed itself, with a
+# snapshot taken there.
+harness() {
+  local out
+  new_actor "$1"
+  proxy "$1" "$2"
+  for _ in $(seq 1 15); do
+    out="$(call "$2" /h/resume "{\"agent_id\":\"$1\"}")"
+    [[ "$out" == *'"lease_held":true'* ]] && break
+    sleep 2
+  done
+  [[ "$out" == *'"lease_held":true'* ]] || fail "$1 did not resume: $out"
+  ate suspend actor "$1" -a "$ATESPACE" --mode=sync >/dev/null
+  wait_state "$1" ACTOR_STATE_SUSPENDED
+}
+revert() {
+  ate revert actor "$1" -a "$ATESPACE" >/dev/null
+  wait_state "$1" ACTOR_STATE_SUSPENDED
+}
+# answer <hcall output>: its first answer's status, and the error code if any.
+answer() { echo "$1" | jq -r '.answers[0] | "\(.status) \(.body.error.code? // "ok")"'; }
+
+say "11. Hidden rollback: agent-6 is reverted, and replays or reads before it writes anything new"
+harness agent-6 8106
+for i in 1 2 3; do
+  out="$(hcall 8106 record_turn "{\"role\":\"assistant\",\"content\":\"turn $i\",\"message_id\":\"m-$i\"}")"
+  [[ "$(answer "$out")" == "200 ok" ]] || fail "agent-6 could not record turn $i: $out"
+done
+new='{"role":"assistant","content":"a different path"}'
+revert agent-6
+out="$(hcall 8106 record_turn '{"role":"assistant","content":"turn 1","message_id":"m-1"}')"
+echo "reverted; replays turn 1: $(answer "$out")"
+out="$(hcall 8106 record_turn "$new")"
+echo "then a new turn: $(answer "$out")"
+[[ "$(answer "$out")" == "409 position_behind" ]] || gap "a replay hid the rollback: the new turn was accepted"
+revert agent-6
+out="$(hcall 8106 context)"
+echo "reverted; reads its context: $(answer "$out")"
+out="$(hcall 8106 record_turn "$new")"
+echo "then a new turn: $(answer "$out")"
+[[ "$(answer "$out")" == "409 position_behind" ]] || gap "a read hid the rollback: the new turn was accepted"
+hcall 8106 since '{"at":"0.0.0"}' >/dev/null
+out="$(hcall 8106 record_turn "$new")"
+echo "after since, the new turn: $(answer "$out")"
+[[ "$(answer "$out")" == "200 ok" ]] || gap "the actor could not write after catching up"
+
+say "12. Open call: agent-7 begins its invoice, is reverted before the outcome is recorded, and runs its job"
+harness agent-7 8107
+out="$(hcall 8107 begin_action '{"tool":"send_invoice","class":"external","args":"{}","call_id":"job-send-invoice"}')"
+echo "begins the invoice, which may have gone out: $(answer "$out")"
+[[ "$(answer "$out")" == "200 ok" ]] || fail "agent-7 could not begin its invoice: $out"
+revert agent-7
+out=""
+for _ in $(seq 1 15); do
+  out="$(call 8107 /h/job)"
+  [[ "$out" == *'"from_step"'* ]] && break
+  sleep 2
+done
+echo "reverted; runs its job: $(echo "$out" | jq -c '{step, effects, unconfirmed, error}')"
+[[ "$(echo "$out" | jq -r '.effects')" == "0" ]] || gap "the reverted actor sent an invoice that may already have gone out"
+
 if (( GAPS > 0 )); then
-  say "$GAPS gaps in checks 7 to 10"
+  say "$GAPS gaps in checks 7 to 12"
   exit 1
 fi
 say "All checks passed"

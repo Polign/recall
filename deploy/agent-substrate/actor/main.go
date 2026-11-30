@@ -95,9 +95,9 @@ type harness struct {
 	agentID string
 	step    int
 	action  int64
-	// position is the Recall-Position of the last answer. Every write carries
-	// it as If-Position; a revert puts the old one back, and the server then
-	// says the records moved on.
+	// position is how far through its records the harness has seen. Every
+	// write carries it as If-Position; a revert puts the old one back, and
+	// the server then says the records moved on. See moved.
 	position string
 }
 
@@ -137,12 +137,63 @@ func (h *harness) state(ctx context.Context, verb string, args map[string]any) (
 	if !json.Valid(raw) {
 		raw, _ = json.Marshal(string(raw))
 	}
-	// A refusal carries the records' position too; the harness adopts it
-	// only after it has asked what it missed.
-	if p := resp.Header.Get("Recall-Position"); p != "" && resp.StatusCode == http.StatusOK {
-		h.position = p
+	if resp.StatusCode == http.StatusOK {
+		h.position = moved(h.position, verb, resp.Header.Get("Recall-Position"), raw)
 	}
 	return stateAnswer{Status: resp.StatusCode, Body: raw}, nil
+}
+
+// moved is where a successful answer leaves the harness's position. records
+// is where the records stand, which may be past what the harness has seen.
+// Only resume, acquire and since say what is there, so only they give it to
+// the harness. A write moves it by the record it returns, when that is the
+// next one; a new record always is. Taking records after a read or a repeated
+// write would hide a revert. Section 3.1 of docs/state-api-v1.md.
+func moved(position, verb, records string, body json.RawMessage) string {
+	switch verb {
+	case "resume", "acquire", "since":
+		if records != "" {
+			return records
+		}
+		return position
+	}
+	p, err := recall.ParsePosition(position)
+	if err != nil {
+		return position
+	}
+	var rec struct{ Seq, Version int64 }
+	if json.Unmarshal(body, &rec) != nil {
+		return position
+	}
+	switch {
+	case verb == "record_turn" && rec.Seq == p.Turns+1:
+		p.Turns++
+	case verb == "begin_action" && rec.Seq == p.Actions+1:
+		p.Actions++
+	case (verb == "update_working_state" || verb == "milestone") && rec.Version == p.State+1:
+		p.State++
+	}
+	return p.String()
+}
+
+// isOpen reports whether the agent has an open action begun under callID.
+func (h *harness) isOpen(ctx context.Context, callID string) (bool, stateAnswer, error) {
+	a, err := h.state(ctx, "pending_actions", nil)
+	if err != nil || a.Status != http.StatusOK {
+		return false, a, err
+	}
+	var open []struct {
+		CallID string `json:"call_id"`
+	}
+	if err := json.Unmarshal(a.Body, &open); err != nil {
+		return false, a, err
+	}
+	for _, act := range open {
+		if act.CallID == callID {
+			return true, a, nil
+		}
+	}
+	return false, a, nil
 }
 
 // behind reports a position_behind answer.
@@ -197,7 +248,9 @@ func (h *harness) resume(w http.ResponseWriter, r *http.Request) {
 // the invoice. After a revert it runs the job again from its old memory, and
 // the ids give back what was recorded: the begin answers "done", so the
 // invoice is not sent twice. A write the ids do not cover answers
-// position_behind; the harness catches up and tries the step again.
+// position_behind; the harness catches up and tries the step again. An
+// invoice whose call was already open may have gone out, so the job stops
+// there with "unconfirmed"; a real harness checks the outside system.
 func (h *harness) job(w http.ResponseWriter, r *http.Request) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -220,6 +273,12 @@ func (h *harness) job(w http.ResponseWriter, r *http.Request) {
 		case 0:
 			a, err = h.state(ctx, "record_turn", map[string]any{"role": "user", "content": "Send the March invoice to Acme.", "message_id": "job-user-1"})
 		case 1:
+			// A new action and one begun before a revert are both "started".
+			var open bool
+			open, a, err = h.isOpen(ctx, "job-send-invoice")
+			if err != nil || a.Status != http.StatusOK {
+				break
+			}
 			a, err = h.state(ctx, "begin_action", map[string]any{"tool": "send_invoice", "class": "external", "args": `{"customer":"acme","month":"2026-03"}`, "call_id": "job-send-invoice"})
 			if err == nil && a.Status == http.StatusOK {
 				var act struct {
@@ -232,6 +291,11 @@ func (h *harness) job(w http.ResponseWriter, r *http.Request) {
 					// Already sent before the revert: skip the effect.
 					out["skipped"] = "send_invoice was already done"
 					h.step++
+				} else if open || act.Status != "started" {
+					out["unconfirmed"] = true
+					out["step"], out["action_seq"], out["calls"] = h.step, h.action, append(calls, a)
+					writeJSON(w, http.StatusOK, out)
+					return
 				}
 			}
 		case 2:

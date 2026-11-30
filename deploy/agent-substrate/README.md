@@ -48,7 +48,7 @@ repository, deploys them, and checks six things:
 6. Through the State API, an actor is refused another actor's state, and an
    actor created again resumes with the working state the deleted one left.
 
-Checks 7 to 10 test Recall state when the runtime puts a process back to an
+Checks 7 to 12 test Recall state when the runtime puts a process back to an
 earlier point. The demo actor runs a small harness whose progress lives in
 process memory, and the script counts its side effects outside the actor:
 
@@ -61,13 +61,19 @@ process memory, and the script counts its side effects outside the actor:
 10. An actor holds an agent in process through the Go client, against a
     polign_db it reaches directly (`polign.yaml`), and is reverted inside the
     lease TTL and after it.
+11. An actor is reverted, then repeats a turn it already recorded or reads
+    its context before it writes anything new.
+12. An actor begins its invoice, is reverted before the outcome is recorded,
+    and runs its job.
 
-The harness passes its own message and call ids, sends the position of its
-last answer as `If-Position`, and calls `since` after `position_behind`; the
-checks pass when a reverted or retrying actor records no duplicate turn and
-sends no second invoice. Where Recall does not behave as it should, they
+The harness passes its own message and call ids, keeps its own position and
+sends it as `If-Position`, and calls `since` after `position_behind`. It
+reads the open actions before it begins the invoice, and does not send one
+that a begun call may already have sent. The checks pass when a reverted or
+retrying actor records no duplicate turn, sends no second invoice, and is
+told it was put back. Where Recall does not behave as it should, they
 print `GAP` and the script exits 1; see `docs/plans/snapshot-compatibility.md`.
-`SKIP_BASE=1 ./run-kind.sh` runs only checks 7 to 10.
+`SKIP_BASE=1 ./run-kind.sh` runs only checks 7 to 12.
 
 `./run-kind.sh clean` removes what the script created.
 
@@ -99,8 +105,8 @@ print `GAP` and the script exits 1; see `docs/plans/snapshot-compatibility.md`.
   five minutes (`-agent-idle`) is released and taken back on its next call.
 - **An actor's writes carry its position.** Substrate can revert an actor to
   an earlier snapshot at any time, including on its own after a lost node,
-  so the actor's memory can be behind Recall's records. Every answer carries
-  `Recall-Position`; send it back as `If-Position` (or `"at"`) on
+  so the actor's memory can be behind Recall's records. Send the actor's
+  position as `If-Position` (or `"at"`) on
   `record_turn`, `begin_action`, `end_action`, `update_working_state` and
   `milestone`, which answer `400` without it. A `409 position_behind` means
   the actor was put back: call `since` with its position, hand the briefing
@@ -109,6 +115,17 @@ print `GAP` and the script exits 1; see `docs/plans/snapshot-compatibility.md`.
   tool call id) on `begin_action`, and a replay of what the actor already did
   answers with what was recorded, so a finished invoice comes back `done`
   instead of being sent again.
+- **Keep the actor's own position; do not copy it from every answer.**
+  `Recall-Position` is where the records stand, which can be past what the
+  actor has seen, so copying it after a read or a repeated write hides a
+  revert. Take it from `resume` and `since`. After a write, add one to that
+  number if the answer is the next turn, action or working state version.
+  Section 3.1 of [the State API](../../docs/state-api-v1.md) has the rule,
+  and `harness.moved` in `actor/main.go` follows it.
+- **An open call may already have happened.** A new action is `started`, and
+  so is one begun before a revert. Read `pending_actions` before
+  `begin_action`: if the call id is there, check the outside system before
+  you run the tool.
 - **A clone wakes holding its source's identity.** An actor created from
   another actor's tag, or from the template's golden snapshot, still has the
   source's agent id in memory; its token names the new actor, so it is
