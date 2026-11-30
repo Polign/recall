@@ -287,16 +287,26 @@ write. Pass your harness's own ids, and a replay is the recorded result:
 
 ```python
 agent.record_turn("user", text, message_id=msg.id)
+already_open = {a.call_id for a in agent.pending_actions()}
 action = agent.begin_action("send_email", "external", args, call_id=tool_call.id)
 if action.status == "done":
     result = action.result          # it already ran before the restore
-else:
-    result = mailer.send(**args)
+elif action.status == "started" and tool_call.id not in already_open:
+    result = mailer.send(**args)    # a new call
     agent.end_action(action.seq, "done", result=result)
+else:
+    result = look_up(action)        # yours: check what happened, do not send
 ```
 
-`agent.position` is where the records stood at the last answer, and every
-write carries it. A write the ids do not cover, from a process that is
+A new action and one a crash left open are both `started`, so read the open
+ones before the begin. An open external call (`started` or `unknown`) may
+already have happened: check the outside system before sending it again. To
+try a `failed` or `abandoned` call again, begin it under a new id.
+
+`agent.position` is how far through its records the agent has seen: where
+they stood when it resumed or last caught up, moved on by each of its own
+writes. Every write that moves it carries it. Reads do not move it, and a
+repeated write moves it only when it returns the next record. A write the ids do not cover, from a process that is
 behind, raises `RolledBack` with nothing written. `agent.catch_up()` returns
 what happened after the agent's position, with a briefing to hand the model,
 and the agent carries on from there:
