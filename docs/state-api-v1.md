@@ -61,7 +61,17 @@ A process can come back behind its own records: its runtime restored it from an 
 
 The agent's **position** is three numbers: the newest turn seq, the newest action seq and the working state version, written `turns.actions.state` (`41.7.12`) or as an object `{"turns": 41, "actions": 7, "state": 12}`. Every State API answer carries the position after the call: a `position` field in an object answer, and over HTTP the `Recall-Position` header on every answer.
 
-`record_turn`, `begin_action`, `end_action`, `update_working_state` and `agent_milestone` take an optional `at`, the position the caller last saw, as the body field or the `If-Position` header. When the records are ahead of it the write is refused with `409 position_behind`, and the answer carries the records' `position` and the `at` it refused. The caller calls `agent_since` with its own position: the turns, the actions in every status, and the working state if it changed, with a briefing that tells the model those things happened and are not to be done again. It then continues from the position `agent_since` returns. A position ahead of the records is `409 position_ahead`: the backend lost writes the caller saw acknowledged.
+`record_turn`, `begin_action`, `end_action`, `update_working_state` and `agent_milestone` take an optional `at`, the caller's own position (below), as the body field or the `If-Position` header. When the records are ahead of it the write is refused with `409 position_behind`, and the answer carries the records' `position` and the `at` it refused. The caller calls `agent_since` with its own position: the turns, the actions in every status, and the working state if it changed, with a briefing that tells the model those things happened and are not to be done again. It then continues from the position `agent_since` returns. A position ahead of the records is `409 position_ahead`: the backend lost writes the caller saw acknowledged.
+
+**The caller keeps its own position.** The position in an answer is where the records stand, which can be past records the caller has not seen. A caller that copies it from every answer hides its own rollback: after a restore, one read or one repeated write brings it level with the records, and its next write is accepted. So a caller moves its position only like this:
+
+- `agent_resume`, `agent_acquire` and `agent_since`: take the position in the answer. These are the calls that tell the caller what the records hold. After `agent_acquire`, rebuild the context too (`agent_context`); another holder may have written since the resume.
+- `record_turn`: add one to `turns` if the answer's `seq` is the caller's `turns` plus one.
+- `begin_action`: add one to `actions` if the answer's `seq` is the caller's `actions` plus one.
+- `update_working_state` and `agent_milestone`: add one to `state` if the answer's `version` is the caller's `state` plus one.
+- Anything else, including reads, `end_action`, `agent_context`, a repeated write that returns any other record, and every refusal: leave it alone.
+
+A new record is always the next one, so a caller that is up to date moves with each of its writes. Replaying the next record moves it too, since the caller then knows that record. A caller with several writes in flight sends them one at a time: two that carry the same position are refused as a rollback, all but the first. The Python client does all of this.
 
 A write the ids show was already made (a `message_id`, a `call_id`, an `end_action` with the outcome already recorded) returns what was recorded before `at` is checked, so a retry carrying the position from before its first attempt is not refused.
 

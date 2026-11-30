@@ -245,8 +245,9 @@ func (s *mcpServer) agentTools() []mcpTool {
 		return map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": desc}
 	}
 	str := func(desc string) map[string]any { return map[string]any{"type": "string", "description": desc} }
-	at := map[string]any{"type": "string", "description": "the position your last answer carried, as turns.actions.state; " +
-		"the write is refused with position_behind when the records have moved past it, which means your process was restored " +
+	at := map[string]any{"type": "string", "description": "your own position, as turns.actions.state: the one agent_resume, agent_acquire or agent_since " +
+		"gave you, moved on by each record your writes added. Do not copy it from other answers. " +
+		"The write is refused with position_behind when the records have moved past it, which means your process was restored " +
 		"from an earlier point: call agent_since with it"}
 	tools := []mcpTool{
 		{
