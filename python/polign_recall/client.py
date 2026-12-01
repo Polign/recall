@@ -974,9 +974,11 @@ class Client:
             self._adopt_surface(self._tool_names(), text, typed)
         except RecallError as exc:
             self.close()
-            if typed and exc.code == "transport_error":
-                raise RecallError(f"{exc} (typed=True passes -typed to recall mcp, which needs recall 0.18 or later)",
-                                  code=exc.code) from exc
+            if exc.code == "transport_error":
+                hint = "recall says why on stderr"
+                if typed:
+                    hint += "; typed=True needs recall 0.18 or later"
+                raise RecallError(f"{exc} ({hint})", code=exc.code) from exc
             raise
         except BaseException:
             self.close()
