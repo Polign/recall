@@ -125,6 +125,13 @@ func cmdRecall(global *dbFlags, args []string, out io.Writer) error {
 	}
 	cfg.Executable = exe
 	if first {
+		uses := []string{"PREDICATES"}
+		if *collection == "" {
+			uses = append(uses, "COLLECTION")
+		}
+		if err := databases.refuseSettings(uses...); err != nil {
+			return err
+		}
 		cfg.Collection = setting("COLLECTION") // "" is named after the embedder below
 		cfg.Predicates = setting("PREDICATES")
 		cfg.Open = true
@@ -288,9 +295,8 @@ func cmdRecall(global *dbFlags, args []string, out io.Writer) error {
 }
 
 // setupTarget is the database a setup saves. A first setup resolves it from
-// the flags, the environment and the defaults, never from a database that
-// happens to answer at the old address. A rerun keeps the saved database
-// unless a database flag is given; then the flags decide and the environment
+// the flags, the environment and the defaults. A rerun keeps the saved
+// database unless a database flag is given; then the flags decide and the environment
 // fills what they leave out. -url alone keeps the saved backend when the URL
 // fits it, else means polign, which is what -url meant before 0.23.0.
 func setupTarget(global, sub *dbFlags, dir string, cfg recallsetup.Config, first bool) (database, error) {
@@ -314,9 +320,7 @@ func setupTarget(global, sub *dbFlags, dir string, cfg recallsetup.Config, first
 			}
 		}
 	}
-	r := databases
-	r.probe = func() bool { return false }
-	return r.resolve(global, sub, dir, false)
+	return databases.resolve(global, sub, dir, false)
 }
 
 // setupDatabase is the database a saved setup names.
@@ -340,6 +344,12 @@ func doctor(global, sub *dbFlags, dir string, out io.Writer) error {
 	d, err := resolveDatabase(global, sub, dir, false)
 	if err != nil {
 		return err
+	}
+	if !d.fromSetup() {
+		// recall mcp would stop on any of these; say so here too.
+		if err := databases.refuseSettings("COLLECTION", "PREDICATES", "EMBED_URL", "EMBED_MODEL", "EXTRACT_MODEL"); err != nil {
+			return err
+		}
 	}
 	fmt.Fprintf(out, "Doctor version: %s\nDatabase: %s\n  %s\n", version, d, d.sources())
 	check := recallsetup.Config{Collection: settingOr("COLLECTION", defaultLexicalCollection)}
@@ -384,6 +394,9 @@ func serveSetup(dir string, agent bool) error {
 	var cfg recallsetup.Config
 	if err := recallsetup.Read(filepath.Join(dir, "config.json"), &cfg); err != nil {
 		return fmt.Errorf("recall is not configured: run recall setup (%w)", err)
+	}
+	if err := databases.refuseSettings("EXTRACT_MODEL", "EMBED_MODEL"); err != nil {
+		return err
 	}
 	c, err := setupDatabase(dir, cfg).connect(context.Background())
 	if err != nil {

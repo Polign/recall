@@ -99,16 +99,14 @@ var (
 )
 
 // Importing this package registers it as the "mongodb" backend. The binary
-// reads the connection string from MONGODB_URI and a password from
-// MONGODB_PASSWORD when its flags do not set them.
+// reads the connection string from RECALL_BACKEND_URL and a password from
+// RECALL_BACKEND_KEY when its flags do not set them.
 func init() {
 	recall.RegisterBackend("mongodb", recall.BackendDriver{
 		Open: func(o recall.BackendOptions) (recall.Backend, error) {
 			return New(Config{URL: o.URL, Password: o.APIKey, Database: o.Params["database"]})
 		},
 		DefaultURL: "mongodb://localhost:27017/" + DefaultDatabase,
-		URLEnv:     "MONGODB_URI",
-		KeyEnv:     "MONGODB_PASSWORD",
 		// Option on the connection string, for a URL whose path cannot name
 		// the database: ?database=memory.
 		Params: []string{"database"},

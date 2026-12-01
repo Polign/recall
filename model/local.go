@@ -65,8 +65,8 @@ var localModels = map[string]localModel{
 }
 
 // LocalModelDir is where downloaded models live: $RECALL_MODEL_DIR, else
-// models/ under Recall's home ($RECALL_HOME, then ~/.local/share/recall, with
-// the spellings before 0.23.0 still honored; see recallhome.Home). Copy a
+// models/ under Recall's home ($RECALL_HOME, then ~/.local/share/recall; see
+// recallhome.Home). Copy a
 // model's files there to use it on a machine without internet access.
 func LocalModelDir() string {
 	if d := os.Getenv("RECALL_MODEL_DIR"); d != "" {

@@ -863,6 +863,9 @@ func cmdServe(global *dbFlags, args []string) error {
 	if fs.NArg() != 0 {
 		return fmt.Errorf("unexpected arguments: %v", fs.Args())
 	}
+	if err := refuseFlagSettings(fs, memoryFlags...); err != nil {
+		return fmt.Errorf("serve: %w", err)
+	}
 	var auth authChain
 	if *keysFile != "" {
 		fileAuth, err := loadFileKeys(*keysFile)

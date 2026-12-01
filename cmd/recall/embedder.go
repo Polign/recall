@@ -154,7 +154,7 @@ func fitEmbedding(ctx context.Context, b recall.Backend, collection string, emb 
 }
 
 // envEmbedding is the embedder the environment names for commands that only
-// read, such as explain: POLIGN_EMBED_URL, else POLIGN_EMBED_MODEL, else
+// read, such as explain: RECALL_EMBED_URL, else RECALL_EMBED_MODEL, else
 // lexical. It never follows an extraction model, because reading has none.
 func envEmbedding() (embedding, error) {
 	return chooseEmbedding(setting("EMBED_URL"), setting("EMBED_MODEL"), "")

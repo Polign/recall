@@ -91,16 +91,14 @@ var (
 )
 
 // Importing this package registers it as the "pgvector" backend. The binary
-// reads the connection string from DATABASE_URL and a password from
-// PGPASSWORD when its flags do not set them.
+// reads the connection string from RECALL_BACKEND_URL and a password from
+// RECALL_BACKEND_KEY when its flags do not set them.
 func init() {
 	recall.RegisterBackend("pgvector", recall.BackendDriver{
 		Open: func(o recall.BackendOptions) (recall.Backend, error) {
 			return New(Config{URL: o.URL, Password: o.APIKey, Schema: o.Params["schema"], TextSearchConfig: o.Params["text_search"]})
 		},
 		DefaultURL: "postgres://localhost:5432/postgres",
-		URLEnv:     "DATABASE_URL",
-		KeyEnv:     "PGPASSWORD",
 		// Options on the connection string: ?schema=memory&text_search=simple.
 		Params: []string{"schema", "text_search"},
 	})

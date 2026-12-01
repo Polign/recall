@@ -34,6 +34,7 @@ import (
 	"time"
 
 	"github.com/Polign/recall"
+	"github.com/Polign/recall/internal/recallhome"
 	"github.com/Polign/recall/internal/recallsetup"
 	"github.com/Polign/recall/polign"
 )
@@ -170,6 +171,9 @@ func Ensure(ctx context.Context, o Options) (Connection, error) {
 // Resolve makes dir absolute, expanding a leading ~; empty means Home().
 func Resolve(dir string) (string, error) {
 	if dir == "" {
+		if err := recallhome.Check(); err != nil {
+			return "", fmt.Errorf("local: %w", err)
+		}
 		dir = Home()
 		if dir == "" {
 			return "", errors.New("local: no home directory; set RECALL_HOME")

@@ -150,6 +150,9 @@ func cmdMCP(global *dbFlags, args []string) error {
 		}
 		return serveSetup(*dir, *agent)
 	}
+	if err := refuseFlagSettings(fs, memoryFlags...); err != nil {
+		return fmt.Errorf("mcp: %w", err)
+	}
 	c, err := d.connect(context.Background())
 	if err != nil {
 		return fmt.Errorf("mcp: %w", err)

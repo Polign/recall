@@ -39,14 +39,6 @@ type BackendDriver struct {
 	Open func(BackendOptions) (Backend, error)
 	// DefaultURL is the endpoint used when none is given.
 	DefaultURL string
-	// URLEnv and KeyEnv name the environment variables the recall command
-	// read the endpoint and credential from before 0.23.0, such as
-	// QDRANT_URL and QDRANT_API_KEY. The command reads them still, as
-	// deprecated aliases of RECALL_BACKEND_URL and RECALL_BACKEND_KEY.
-	//
-	// Deprecated: new backends need not set them; they go away with the
-	// aliases.
-	URLEnv, KeyEnv string
 	// Params lists the query keys the backend takes as options. OpenBackend
 	// moves them from the URL to BackendOptions.Params before Open runs.
 	// Keys not listed stay on the URL for the driver underneath.

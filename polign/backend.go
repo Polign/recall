@@ -52,8 +52,6 @@ func init() {
 			return New(Config{BaseURL: o.URL, APIKey: o.APIKey})
 		},
 		DefaultURL: "http://localhost:23000",
-		URLEnv:     "POLIGN_URL",
-		KeyEnv:     "POLIGN_API_KEY",
 	})
 }
 

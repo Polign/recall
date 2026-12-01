@@ -184,3 +184,23 @@ func TestNewValidates(t *testing.T) {
 		t.Fatal("atLeast")
 	}
 }
+
+// PGPASSWORD is PostgreSQL's own variable, read by the driver when neither
+// the connection string nor Config.Password has a password.
+func TestPasswordSources(t *testing.T) {
+	t.Setenv("PGPASSWORD", "from-env")
+	for _, tc := range []struct{ url, password, want string }{
+		{"postgres://u@localhost/db", "", "from-env"},
+		{"postgres://u:from-url@localhost/db", "", "from-url"},
+		{"postgres://u:from-url@localhost/db", "from-config", "from-config"},
+	} {
+		b, err := New(Config{URL: tc.url, Password: tc.password})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := b.pool.Config().ConnConfig.Password; got != tc.want {
+			t.Errorf("%s with %q = %q, want %q", tc.url, tc.password, got, tc.want)
+		}
+		b.Close()
+	}
+}

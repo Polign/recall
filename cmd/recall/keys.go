@@ -447,6 +447,9 @@ func cmdKey(global *dbFlags, args []string, out io.Writer) error {
 		}
 		return err
 	}
+	if err := refuseFlagSettings(fs, "collection"); err != nil {
+		return fmt.Errorf("key: %w", err)
+	}
 	ctx := context.Background()
 	d, err := resolveDatabase(global, db, recallHome(), false)
 	if err != nil {

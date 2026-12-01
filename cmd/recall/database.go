@@ -13,33 +13,37 @@ package main
 // beyond that is a query key on the URL (postgres://host/db?schema=memory),
 // which recall.OpenBackend hands to the driver.
 //
-// The names each backend had before 0.23.0 (POLIGN_URL, QDRANT_URL,
-// DATABASE_URL and their keys) keep working as aliases, with one line on
-// stderr naming the new one. So does the one case 0.23.0 would otherwise
-// change: a polign_db already answering at the old default address is used
-// when nothing names a backend, because that is where 0.22 looked.
+// The names used before 0.23.0 (POLIGN_URL, QDRANT_URL, DATABASE_URL, their
+// keys, and POLIGN_ for Recall's own settings) were removed in 0.28.0. Where
+// 0.27 would have used one, the command stops and names its replacement:
+// ignoring it would open a different database, and memory would look lost.
+// One that a flag, a new name or a saved setup overrides is not looked at.
 
 import (
 	"context"
 	"errors"
 	"flag"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
-	"time"
 
 	"github.com/Polign/recall"
 	"github.com/Polign/recall/backend/local"
+	"github.com/Polign/recall/internal/recallhome"
 	"github.com/Polign/recall/internal/recallsetup"
 )
 
-// legacyDefaultURL is where recall looked before 0.23.0 when nothing named a
-// database: the polign backend's default address.
-const legacyDefaultURL = "http://localhost:23000"
+// removedNames are the variables each backend read its URL and key from
+// until 0.28.0. PGPASSWORD is not here: it is PostgreSQL's own variable,
+// which the pgvector driver reads when neither the URL nor
+// RECALL_BACKEND_KEY carries a password.
+var removedNames = map[string]struct{ url, key string }{
+	"polign":   {"POLIGN_URL", "POLIGN_API_KEY"},
+	"pgvector": {"DATABASE_URL", ""},
+	"mongodb":  {"MONGODB_URI", "MONGODB_PASSWORD"},
+	"qdrant":   {"QDRANT_URL", "QDRANT_API_KEY"},
+}
 
 // dbFlags are the three database flags, on the command line before the
 // subcommand or after it.
@@ -148,14 +152,12 @@ func (d database) connect(ctx context.Context) (*api, error) {
 }
 
 // resolver works out the database from flags, the environment, a saved
-// setup and the defaults. Tests give it their own environment and probe.
+// setup and the defaults. Tests give it their own environment.
 type resolver struct {
-	env   func(string) string
-	probe func() bool // a polign_db answers at legacyDefaultURL
-	warn  io.Writer
+	env func(string) string
 }
 
-var databases = resolver{env: os.Getenv, probe: probeLegacyDefault, warn: os.Stderr}
+var databases = resolver{env: os.Getenv}
 
 // resolveDatabase is databases.resolve.
 func resolveDatabase(global, sub *dbFlags, dir string, explicitDir bool) (database, error) {
@@ -214,7 +216,6 @@ func (r resolver) resolve(global, sub *dbFlags, dir string, explicitDir bool) (d
 	}
 
 	// The backend.
-	legacy := false
 	d.Backend, d.BackendFrom = flag("backend")
 	if d.Backend == "" && explicitDir {
 		useSaved("backend")
@@ -225,18 +226,16 @@ func (r resolver) resolve(global, sub *dbFlags, dir string, explicitDir bool) (d
 		}
 	}
 	if d.Backend == "" {
-		// Before 0.23.0 the backend was polign unless named, so an http(s)
-		// URL on its own (-url, RECALL_BACKEND_URL or POLIGN_URL) still
-		// means a polign_db there, and it beats the saved setup as the
-		// environment does here. A URL in another backend's form does not
-		// pick that backend: -backend decides (see fits).
+		// An http(s) URL on its own (-url or RECALL_BACKEND_URL) means a
+		// polign_db there, and it beats the saved setup as the environment
+		// does here. A URL in another backend's form does not pick that
+		// backend: -backend decides (see fits).
 		url, from := flag("url")
 		if from == "" {
-			for _, name := range []string{"RECALL_BACKEND_URL", "POLIGN_URL"} {
-				if v := r.env(name); v != "" {
-					url, from = v, name
-					break
-				}
+			if v := r.env("RECALL_BACKEND_URL"); v != "" {
+				url, from = v, "RECALL_BACKEND_URL"
+			} else if s := urlScheme(r.env("POLIGN_URL")); s == "http" || s == "https" {
+				return d, errors.New("POLIGN_URL is no longer read (removed in 0.28.0). To keep using the polign_db it names, set RECALL_BACKEND=polign and RECALL_BACKEND_URL to its value; for the local database set RECALL_BACKEND=local")
 			}
 		}
 		if scheme := urlScheme(url); scheme == "http" || scheme == "https" {
@@ -246,10 +245,6 @@ func (r resolver) resolve(global, sub *dbFlags, dir string, explicitDir bool) (d
 	if d.Backend == "" && saved != nil {
 		useSaved("backend")
 	}
-	if d.Backend == "" && r.probe() {
-		d.Backend, d.BackendFrom, legacy = "polign", "a polign_db answering at "+legacyDefaultURL, true
-		fmt.Fprintf(r.warn, "recall: a polign_db answers at %s, so memory is kept there, as before 0.23. Set RECALL_BACKEND=polign to say so, or RECALL_BACKEND=local to use the local database in %s instead.\n", legacyDefaultURL, local.Home())
-	}
 	if d.Backend == "" {
 		d.Backend, d.BackendFrom = local.Name, "default"
 	}
@@ -258,6 +253,7 @@ func (r resolver) resolve(global, sub *dbFlags, dir string, explicitDir bool) (d
 		return d, fmt.Errorf("unknown backend %q from %s (want one of %s)", d.Backend, d.BackendFrom, strings.Join(recall.Backends(), ", "))
 	}
 	savedFits := saved != nil && saved.BackendName() == d.Backend
+	removed := removedNames[d.Backend]
 
 	// The URL.
 	d.URL, d.URLFrom = flag("url")
@@ -270,17 +266,13 @@ func (r resolver) resolve(global, sub *dbFlags, dir string, explicitDir bool) (d
 			d.URL, d.URLFrom = v, "RECALL_BACKEND_URL"
 		}
 	}
-	if d.URL == "" && !urlGiven && driver.URLEnv != "" {
-		if v := r.env(driver.URLEnv); v != "" {
-			d.URL, d.URLFrom = v, driver.URLEnv
-			r.deprecated(driver.URLEnv, "RECALL_BACKEND_URL")
+	if d.URL == "" && !urlGiven {
+		if err := r.refuse(removed.url, "RECALL_BACKEND_URL"); err != nil {
+			return d, err
 		}
 	}
 	if d.URL == "" && !urlGiven && savedFits {
 		useSaved("url")
-	}
-	if d.URL == "" && legacy {
-		d.URL, d.URLFrom = legacyDefaultURL, "the address recall used before 0.23"
 	}
 	if d.URL == "" {
 		d.URL, d.URLFrom = driver.DefaultURL, "default"
@@ -327,10 +319,9 @@ func (r resolver) resolve(global, sub *dbFlags, dir string, explicitDir bool) (d
 			d.Key, d.KeyFrom = v, "RECALL_BACKEND_KEY"
 		}
 	}
-	if d.Key == "" && !keyGiven && driver.KeyEnv != "" {
-		if v := r.env(driver.KeyEnv); v != "" {
-			d.Key, d.KeyFrom = v, driver.KeyEnv
-			r.deprecated(driver.KeyEnv, "RECALL_BACKEND_KEY")
+	if d.Key == "" && !keyGiven {
+		if err := r.refuse(removed.key, "RECALL_BACKEND_KEY"); err != nil {
+			return d, fmt.Errorf("%w (or pass -key '' to send no key)", err)
 		}
 	}
 	if d.Key == "" && !keyGiven && savedFits && urlFromSetup {
@@ -401,57 +392,71 @@ func backendForScheme(scheme string) string {
 	return ""
 }
 
-// deprecated says once per name that an old variable still works and what
-// replaces it.
-func (r resolver) deprecated(old, replacement string) {
-	warnedMu.Lock()
-	defer warnedMu.Unlock()
-	if warned[old] {
-		return
+// refuse is the error for a removed variable that is still set, naming its
+// replacement. It never prints the value, which may be a key. Call it only
+// where 0.27 would have used the variable.
+func (r resolver) refuse(old, replacement string) error {
+	if old == "" || r.env(old) == "" {
+		return nil
 	}
-	warned[old] = true
-	fmt.Fprintf(r.warn, "recall: %s replaces %s, which still works for now\n", replacement, old)
+	return fmt.Errorf("%s is no longer read (removed in 0.28.0); set %s instead", old, replacement)
 }
 
-var (
-	warnedMu sync.Mutex
-	warned   = map[string]bool{}
-)
+// setting reads one of Recall's own settings, RECALL_<name>.
+func setting(name string) string { return databases.setting(name) }
 
-// probeLegacyDefault reports whether something answers at the address
-// recall used before 0.23.0. Nothing listening is refused at once on the
-// loopback interface, so the check costs nothing on a machine without one.
-func probeLegacyDefault() bool {
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, legacyDefaultURL+"/healthz", nil)
-	if err != nil {
-		return false
+func (r resolver) setting(name string) string { return r.env("RECALL_" + name) }
+
+// refuseSettings is refuse for Recall's own settings, whose POLIGN_<name>
+// spelling was removed. Settings are read as flag defaults, before the flags
+// are parsed, so a command calls this once it knows which ones it uses.
+func (r resolver) refuseSettings(names ...string) error {
+	for _, name := range names {
+		if r.setting(name) != "" {
+			continue
+		}
+		if err := r.refuse("POLIGN_"+name, "RECALL_"+name); err != nil {
+			return err
+		}
 	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return false
-	}
-	resp.Body.Close()
-	return resp.StatusCode == http.StatusOK
+	return nil
 }
 
-// setting reads one of Recall's own settings: RECALL_<name>, else the
-// POLIGN_<name> spelling every release before 0.23.0 used, which keeps
-// working with a line on stderr naming the new one.
-func setting(name string) string {
-	return databases.setting(name)
+// refuseFlagSettings is refuseSettings for the settings behind these flags
+// (embed-model is EMBED_MODEL), skipping a flag given on the command line.
+func refuseFlagSettings(fs *flag.FlagSet, flags ...string) error {
+	given := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
+	for _, name := range flags {
+		if given[name] {
+			continue
+		}
+		if err := databases.refuseSettings(strings.ToUpper(strings.ReplaceAll(name, "-", "_"))); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-func (r resolver) setting(name string) string {
-	if v := r.env("RECALL_" + name); v != "" {
-		return v
+// memoryFlags are the flags mcp and serve take their memory settings from.
+var memoryFlags = []string{"collection", "predicates", "embed-url", "embed-model", "extract-model"}
+
+// checkHome refuses POLIGN_RECALL_HOME for a command that uses Recall's home.
+// The home holds more than the local database (the saved setup, models and
+// the choice to turn usage statistics off), so this runs before any of it is
+// read. Help still prints: the Claude plugin looks for recall with it.
+func checkHome(cmd string, args []string) error {
+	switch cmd {
+	case "mcp", "serve", "key", "explain", "history", "ask", "diff", "agent", "reembed", "setup", "doctor", "telemetry":
+	default:
+		return nil
 	}
-	if v := r.env("POLIGN_" + name); v != "" {
-		r.deprecated("POLIGN_"+name, "RECALL_"+name)
-		return v
+	for _, a := range args {
+		if a == "-h" || a == "--h" || a == "-help" || a == "--help" {
+			return nil
+		}
 	}
-	return ""
+	return recallhome.Check()
 }
 
 // settingOr is setting with a default.

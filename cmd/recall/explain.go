@@ -115,6 +115,16 @@ func openCLIMemory(global, sub *dbFlags, collection, dir, cmd string) (*memoryRu
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", cmd, err)
 	}
+	uses := []string{"EMBED_URL", "EMBED_MODEL"}
+	if collection == "" {
+		uses = append(uses, "COLLECTION")
+	}
+	if !d.fromSetup() {
+		uses = append(uses, "PREDICATES")
+	}
+	if err := databases.refuseSettings(uses...); err != nil {
+		return nil, fmt.Errorf("%s: %w", cmd, err)
+	}
 	c, err := d.connect(context.Background())
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", cmd, err)

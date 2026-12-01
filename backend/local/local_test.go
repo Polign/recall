@@ -44,13 +44,20 @@ func TestHome(t *testing.T) {
 	if got := local.Home(); got != old {
 		t.Fatalf("with an old setup = %q, want %q", got, old)
 	}
+	// Removed in 0.28.0: not read, and refused where the home would be used.
 	t.Setenv("POLIGN_RECALL_HOME", "/polign-home")
-	if got := local.Home(); got != "/polign-home" {
-		t.Fatalf("POLIGN_RECALL_HOME = %q", got)
+	if got := local.Home(); got != old {
+		t.Fatalf("POLIGN_RECALL_HOME was read: %q", got)
+	}
+	if _, err := local.Resolve(""); err == nil || !strings.Contains(err.Error(), "set RECALL_HOME") {
+		t.Fatalf("Resolve with POLIGN_RECALL_HOME = %v", err)
+	}
+	if got, err := local.Resolve("/named"); err != nil || got != "/named" {
+		t.Fatalf("a named directory = %q, %v", got, err)
 	}
 	t.Setenv("RECALL_HOME", "/recall-home")
-	if got := local.Home(); got != "/recall-home" {
-		t.Fatalf("RECALL_HOME = %q", got)
+	if got, err := local.Resolve(""); err != nil || got != "/recall-home" {
+		t.Fatalf("RECALL_HOME = %q, %v", got, err)
 	}
 }
 

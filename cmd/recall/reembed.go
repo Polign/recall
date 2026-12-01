@@ -38,6 +38,9 @@ func cmdReembed(global *dbFlags, args []string, out io.Writer) error {
 	if fs.NArg() != 0 {
 		return fmt.Errorf("reembed: unexpected arguments: %v", fs.Args())
 	}
+	if err := refuseFlagSettings(fs, "embed-model"); err != nil {
+		return fmt.Errorf("reembed: %w", err)
+	}
 	if *embedModel == "" {
 		fs.Usage()
 		return errors.New("reembed: -embed-model is required")

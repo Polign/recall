@@ -50,6 +50,9 @@ func main() {
 		os.Exit(2)
 	}
 	cmd, args := flag.Arg(0), flag.Args()[1:]
+	if err := checkHome(cmd, args); err != nil {
+		log.Fatal(err)
+	}
 	var err error
 	switch cmd {
 	case "mcp":
