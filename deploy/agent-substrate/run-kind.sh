@@ -249,7 +249,7 @@ hcall() {
 }
 # clock <port>: the actor's wall clock and monotonic time since start.
 clock() { call "$1" /clock; }
-turns() { hcall "$1" recent_turns '{"limit":200}' | jq '.answers[0].body'; }
+turns() { hcall "$1" recent_turns '{"limit":200}' | jq '.answers[0].body.turns'; }
 wait_state() {
   local s
   for _ in $(seq 1 60); do

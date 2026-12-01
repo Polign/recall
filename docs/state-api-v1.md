@@ -20,6 +20,7 @@ Gated: the tools are served when the backend has leases (section 6) and the serv
 | --- | --- | --- | --- |
 | agent_resume | resume | agent_id | no |
 | agent_acquire | acquire | agent_id | no |
+| agent_renew | renew | agent_id | no |
 | agent_release | release | agent_id | no |
 | update_working_state | update_working_state | agent_id | no |
 | agent_milestone | milestone | agent_id, name | no |
@@ -39,11 +40,15 @@ Gated: the tools are served when the backend has leases (section 6) and the serv
 
 The HTTP verb is the path under `/v1/agent/` (section 4). The tool names are the MCP names and do not change; the verbs drop the `agent_` prefix where there is one.
 
-Semantics: `agent_resume` takes the agent's lease and rebuilds its context (working state, pointers, relevant memories, recent turns, unfinished actions) within a token budget. It is also how an agent starts for the first time; `fresh` is then true. Its answer carries `epoch`, the lease epoch (section 3). Writes fail while the lease is not held. With `defer_lease`, `agent_resume` returns the context at once without the lease, even while a crashed process's lease is live; writes then fail with `lease_not_held` until `agent_acquire` succeeds, which returns the epoch. `agent_release` hands the lease over at once, so the next process need not wait out the TTL. `agent_id` is 1 to 128 characters from letters, digits, `.`, `_`, `-`.
+Semantics: `agent_resume` takes the agent's lease and rebuilds its context (working state, pointers, relevant memories, recent turns, unfinished actions) within a token budget. It is also how an agent starts for the first time; `fresh` is then true. Its answer carries `epoch`, the lease epoch (section 3). Writes fail while the lease is not held. With `defer_lease`, `agent_resume` returns the context at once without the lease, even while a crashed process's lease is live; writes then fail with `lease_not_held` until `agent_acquire` succeeds, which returns the epoch. Once `agent_acquire` has taken the lease, only its holder is answered again. `agent_renew` says the holder is still working (section 3). `agent_release` hands the lease over at once, so the next process need not wait out the TTL. `agent_id` is 1 to 128 characters from letters, digits, `.`, `_`, `-`.
 
 Actions: a harness calls `begin_action` before each tool call that touches the world and `end_action` after it. `class` is `pure` (reads only), `idempotent` (repeating with the returned `key` does nothing more) or `external` (could happen twice). A crash between the two leaves the action open. On resume, open pure actions are closed as `abandoned`, open external actions are marked `unknown`, and open idempotent actions wait to be run again with the same key; every action still open is listed in `pending_actions` and at the top of the briefing until `end_action` closes it. Repeating `end_action` with the outcome already recorded returns the action; a different outcome is an error, since the first one stands. `agent_context` rebuilds the briefing after a harness has settled them. A person can close one from a terminal with `recall agent settle`, which also records the outcome as a tool turn. Recall never runs a tool itself. `begin_action` with `call_id`, the harness's id for the tool call, returns the action already begun under that id, in whatever status it is, instead of beginning another: a harness restored from an earlier snapshot sees `done` and skips the call. `record_turn` with a `message_id` already recorded returns the recorded turn and writes nothing.
 
-Argument conventions are the Memory API's: instants are RFC 3339 strings, and unknown arguments are rejected (over HTTP, `epoch` is the one field this document adds, section 4). `at` is a position (section 3.1).
+**Ids must be unique for the agent.** A repeat is answered from the record only when it is the same: the same `tool`, `class` and `args` for a `call_id`, the same `role`, `name` and `content` for a `message_id`. An id used for anything else is refused with `id_conflict`, and nothing is written. Do not take the recorded result for the new call; give it an id of its own. An id reused with the very same content cannot be told from a retry, so a harness whose model numbers its calls from zero each turn has to make the ids unique itself.
+
+Lists are objects, with the list under a name: `recent_turns` answers `{"turns": [...]}`, `list_pointers` `{"pointers": [...]}`, `pending_actions` `{"actions": [...]}` and `working_state_history` `{"states": [...]}`. Each also has `position`, and fields may be added.
+
+Argument conventions are the Memory API's: instants are RFC 3339 strings, and unknown arguments, and calls without a required one, are rejected (over HTTP, `epoch` is the one field this document adds, section 4). `at` is a position (section 3.1).
 
 ## 3. The lease
 
@@ -52,16 +57,16 @@ Every agent has one lease, named by its `agent_id`, in the backend. Taking it re
 Who holds the lease depends on the transport:
 
 - **In process** (Go, Python over stdio, MCP over stdio): the `Agent` holds it, renews it in the background, and releases it on `Release`, on `agent_release`, or when the session ends. Nothing is carried per call.
-- **HTTP** (`recall serve`, both `/mcp` and `/v1/agent/*`): requests have no session of their own, so the server holds the resumed agent, and its lease, in the caller's namespace for the life of the process. `agent_resume` returns the epoch; a caller presents it on every write, and the server refuses an epoch it did not issue for the agent it holds with `409 lease_lost`. A second `agent_resume` for an agent the server already holds answers `409 already_resumed`; `agent_release` with the epoch hands it over, and the next `agent_resume` issues a new epoch. If the server restarts, the agents it held are gone and their leases lapse at their TTL: a write then answers `409 not_resumed`, and the caller resumes again.
-- **Bound credentials** (Kubernetes mode, section 5, and Agent Substrate actors): the credential is bound to one `agent_id`, so the server holds the lease for it and a write need not carry the epoch. A call for an agent the server does not hold resumes it in place, so a server restart is invisible to the caller, and `agent_resume` for an agent already held rebuilds its context and answers instead of `already_resumed`. An agent with no call for `-agent-idle` (default 5 minutes) is released, and its next call takes the lease again. In Kubernetes mode the key also names the pod as its session: a new pod carrying a key for the same agent takes the agent over from the pod it replaced, and the old pod's writes are refused.
+- **HTTP** (`recall serve`, both `/mcp` and `/v1/agent/*`): requests have no session of their own, so the server holds the resumed agent, and its lease, in the caller's namespace for the life of the process. `agent_resume` returns the epoch; a caller presents it on every write, and the server refuses an epoch it did not issue for the agent it holds with `409 lease_lost`. A second `agent_resume` for an agent the server already holds answers `409 already_resumed`; `agent_release` with the epoch hands it over, and the next `agent_resume` issues a new epoch. The server renews the lease itself, so only the holder's calls show that it is still there. An agent whose holder makes no call for `-agent-idle` (default 5 minutes) is released, and the next `agent_resume` takes it. The server looks every quarter of that time, so a crashed caller's agent is free within about 6 minutes at the default. `agent_resume`, `agent_acquire` and `agent_renew` answer `idle_seconds`, the time allowed; a holder running a tool for longer calls `agent_renew` meanwhile, every third of it or so. A holder's call is one that carries its epoch, and over `/mcp` also any write; a read without the epoch and a refused resume do not count. `agent_acquire` completes a deferred resume and gives its epoch to one caller. After that it answers only a caller that presents the epoch, and refuses others with `already_resumed`. A caller that lost the answer to `agent_resume` or `agent_acquire` waits for the release. If the server restarts, the agents it held are gone and their leases lapse at their TTL: a write then answers `409 not_resumed`, and the caller resumes again.
+- **Bound credentials** (Kubernetes mode, section 5, and Agent Substrate actors): the credential is bound to one `agent_id`, so the server holds the lease for it and a write need not carry the epoch; one that is carried is not checked, because the server may have resumed the agent since it issued it. A call for an agent the server does not hold resumes it in place and leaves its unfinished actions alone, since they may still be running, so a server restart is invisible to the caller. Only `agent_resume` settles them, and `agent_resume` for an agent already held rebuilds its context and answers instead of `already_resumed`. An agent with no call for `-agent-idle` is released here too, and its next call takes the lease again. In Kubernetes mode the key also names the pod as its session: a new pod carrying a key for the same agent takes the agent over from the pod it replaced, and the old pod's writes are refused.
 
 ### 3.1 Position
 
 A process can come back behind its own records: its runtime restored it from an earlier snapshot, or it retried a write without knowing whether the first one landed. Recall never rolls the records back. It tells the caller it is behind instead.
 
-The agent's **position** is three numbers: the newest turn seq, the newest action seq and the working state version, written `turns.actions.state` (`41.7.12`) or as an object `{"turns": 41, "actions": 7, "state": 12}`. Every State API answer carries the position after the call: a `position` field in an object answer, and over HTTP the `Recall-Position` header on every answer.
+The agent's **position** is three numbers: the newest turn seq, the newest action seq and the working state version, written `turns.actions.state` (`41.7.12`) or as an object `{"turns": 41, "actions": 7, "state": 12}`. Every State API answer but that of `agent_release` carries the position after the call, as a `position` field and over HTTP also as the `Recall-Position` header.
 
-`record_turn`, `begin_action`, `end_action`, `update_working_state` and `agent_milestone` take an optional `at`, the caller's own position (below), as the body field or the `If-Position` header. When the records are ahead of it the write is refused with `409 position_behind`, and the answer carries the records' `position` and the `at` it refused. The caller calls `agent_since` with its own position: the turns, the actions in every status, and the working state if it changed, with a briefing that tells the model those things happened and are not to be done again. It then continues from the position `agent_since` returns. A position ahead of the records is `409 position_ahead`: the backend lost writes the caller saw acknowledged.
+`record_turn`, `begin_action`, `end_action`, `update_working_state`, `agent_milestone`, `store_output`, `set_pointer` and `remove_pointer` take an optional `at`, the caller's own position (below), as the body field or the `If-Position` header. When the records are ahead of it the write is refused with `409 position_behind`, and the answer carries the records' `position` and the `at` it refused. The caller calls `agent_since` with its own position: the turns, the actions in every status, and the working state if it changed, with a briefing that tells the model those things happened and are not to be done again. It then continues from the position `agent_since` returns. A position ahead of the records is `409 position_ahead`: the backend lost writes the caller saw acknowledged.
 
 **The caller keeps its own position.** The position in an answer is where the records stand, which can be past records the caller has not seen. A caller that copies it from every answer hides its own rollback: after a restore, one read or one repeated write brings it level with the records, and its next write is accepted. So a caller moves its position only like this:
 
@@ -69,13 +74,13 @@ The agent's **position** is three numbers: the newest turn seq, the newest actio
 - `record_turn`: add one to `turns` if the answer's `seq` is the caller's `turns` plus one.
 - `begin_action`: add one to `actions` if the answer's `seq` is the caller's `actions` plus one.
 - `update_working_state` and `agent_milestone`: add one to `state` if the answer's `version` is the caller's `state` plus one.
-- Anything else, including reads, `end_action`, `agent_context`, a repeated write that returns any other record, and every refusal: leave it alone.
+- Anything else, including reads, `end_action`, the pointer and output writes, `agent_context`, a repeated write that returns any other record, and every refusal: leave it alone.
 
 A new record is always the next one, so a caller that is up to date moves with each of its writes. Replaying the next record moves it too, since the caller then knows that record. A caller with several writes in flight sends them one at a time: two that carry the same position are refused as a rollback, all but the first. The Python client does all of this.
 
 A write the ids show was already made (a `message_id`, a `call_id`, an `end_action` with the outcome already recorded) returns what was recorded before `at` is checked, so a retry carrying the position from before its first attempt is not refused.
 
-Over HTTP an Agent Substrate actor's writes must carry `at`; elsewhere it is optional. A process that holds the agent itself (Go, MCP over stdio) needs no `at`: on a backend with Create (section 6) its turns, action begins and working state versions are create-only, so a restored process that writes a seq it already used is refused with `position_behind` and continues after the newest record.
+Over HTTP, on `/mcp` as on `/v1/agent/`, all of these writes by an Agent Substrate actor must carry `at`; elsewhere it is optional. Pointers and outputs do not move the position, so a process restored to a point with the same turns, actions and working state is not caught when only they have changed since. A process that holds the agent itself (Go, MCP over stdio) needs no `at`: on a backend with Create (section 6) its turns, action begins and working state versions are create-only, so a restored process that writes a seq it already used is refused with `position_behind` and continues after the newest record.
 
 ## 4. HTTP transport
 
@@ -86,7 +91,7 @@ A write carries the lease epoch in one of two places, which must agree when both
 - the header `If-Lease: <agent_id>:<epoch>`, the form polign_db's own fence headers use;
 - the body field `"epoch": <epoch>`, removed before the tool sees the arguments.
 
-A write without either is refused with `400 invalid_argument`, unless the key is bound to the agent (Kubernetes mode), when the server holds the lease for the key. A read may carry the epoch, and it is checked when it does. `agent_resume` and `agent_acquire` take no epoch; they issue one.
+A write without either is refused with `400 invalid_argument`, unless the key is bound to the agent (Kubernetes mode), when the server holds the lease for the key. A read may carry the epoch, and it is checked when it does, which also counts as a call from the holder. `agent_resume` and `agent_acquire` issue the epoch; `agent_acquire` takes it only from a holder asking again.
 
 ```sh
 R=$(curl -s -X POST $RECALL_URL/v1/agent/resume -H "Authorization: Bearer $KEY" \
@@ -101,7 +106,7 @@ curl -s -X POST $RECALL_URL/v1/agent/release -H "Authorization: Bearer $KEY" \
   -d '{"agent_id":"billing-migrator","epoch":'$EPOCH'}'
 ```
 
-`POST /mcp` serves the same tools as MCP over streamable HTTP. The MCP contract does not require the epoch, so a write without it is accepted there; an `If-Lease` header or `epoch` field that is given is checked the same way, and a refusal is a tool result, as every tool failure is over MCP. The Python client sends `If-Lease` on every call of a resumed agent over HTTP.
+`POST /mcp` serves the same tools as MCP over streamable HTTP. The MCP contract does not require the epoch, so a write without it is accepted there; an `If-Lease` header or `epoch` field that is given is checked the same way, and a refusal is a tool result, as every tool failure is over MCP. So two callers that share a plain key can write to the same agent over `/mcp`. To keep them apart, use `/v1/agent/`, the Python client, or a key for each agent. The Python client sends `If-Lease` on every call of a resumed agent over HTTP.
 
 ## 5. Kubernetes workload identity
 
@@ -113,7 +118,7 @@ Clients: `RECALL_TOKEN_FILE` names the projected token (audience `recall`); `rec
 
 ### Agent Substrate actor identity
 
-On Agent Substrate an actor holds no credential at all. With `recall serve -substrate-issuer <issuer>`, the server accepts an actor JWT as the bearer on every request; the actor's egress policy has Substrate's gateway put the token in the `Authorization` header (`actorJwt` with the audience `recall`, or the one `-substrate-audience` names). There is no exchange and no Recall key. The server checks the token against the issuer's discovery document and key set, and refuses `worker-for-actor` tokens. The subject `actor/<atespace>/<name>` gives the namespace `<atespace>:<name>`, or the atespace alone with `-substrate-scope atespace`, and the `agent` is the actor's name: a request that names another `agent_id` is refused with `403 namespace_mismatch`, and a write need not carry the epoch. The token carries no session, so an actor created again under a deleted actor's name reaches the agent the old actor left, resumed in place. An actor can be reverted to an earlier snapshot at any time, so its writes must carry `at` (section 3.1). Added in 0.25; resume in place and the required `at` in 0.26.
+On Agent Substrate an actor holds no credential at all. With `recall serve -substrate-issuer <issuer>`, the server accepts an actor JWT as the bearer on every request; the actor's egress policy has Substrate's gateway put the token in the `Authorization` header (`actorJwt` with the audience `recall`, or the one `-substrate-audience` names). There is no exchange and no Recall key. The server checks the token against the issuer's discovery document and key set, and refuses `worker-for-actor` tokens. The subject `actor/<atespace>/<name>` gives the namespace `<atespace>:<name>`, or the atespace alone with `-substrate-scope atespace`, and the `agent` is the actor's name: a request that names another `agent_id` is refused with `403 namespace_mismatch`, and a write need not carry the epoch. The token carries no session, so an actor created again under a deleted actor's name reaches the agent the old actor left, resumed in place. An actor can be reverted to an earlier snapshot at any time, so its writes must carry `at` (section 3.1). Added in 0.25; resume in place and the required `at` in 0.26; `at` over `/mcp` and on pointers and outputs in 0.28.
 
 ## 6. Backend requirements
 
@@ -140,7 +145,7 @@ Without leases the tools are not served: `recall serve` logs it at start, `recal
 
 ## 8. Errors
 
-Over HTTP these are the status and `error.code`; over MCP the same codes appear in the tool error text.
+Over HTTP these are the status and `error.code`. Over MCP a failed call's `structuredContent` has the same body, `{"error": {"code": ..., "message": ...}}` with `position` and `at` on a position error, and its text starts with the code. Use the codes; the messages may change.
 
 | Code | HTTP | Meaning |
 | --- | --- | --- |
@@ -149,9 +154,12 @@ Over HTTP these are the status and `error.code`; over MCP the same codes appear 
 | lease_lost | 409 | The epoch presented is not the one the server issued for the agent it holds, or the backend fenced the write: a later resume took the agent over. Resume again. |
 | lease_not_held | 409 | A write after a deferred resume, before `agent_acquire` succeeded. |
 | not_resumed | 409 | The server holds no such agent; call `agent_resume` first. After a server restart, every held agent is in this state. |
-| already_resumed | 409 | `agent_resume` for an agent the server already holds for this caller, with a key not bound to the agent. Release it, or carry on with the epoch already issued. |
+| already_resumed | 409 | `agent_resume` for an agent the server already holds, or `agent_acquire` for one whose lease is taken, with a key not bound to the agent. Its holder carries on with the epoch already issued, or releases it. Anyone else waits for the release (section 3). |
+| id_conflict | 409 | The `message_id` or `call_id` is already recorded for something else. Nothing was written; use an id of its own. |
+| action_conflict | 409 | The action already ended with another outcome, which stands. |
+| not_found | 404 | The agent has no such action or output. |
 | position_behind | 409 | The records are ahead of the `at` the write carried: the process was restored from an earlier point, or another writer moved them. Nothing was written. The answer carries `position`; call `agent_since` with your own position. |
 | position_ahead | 409 | The `at` the write carried is ahead of the records: the backend lost writes. Nothing was written. |
 | namespace_mismatch | 403 | The request names a namespace, agent or session the credential does not carry. |
-| invalid_argument | 400 | Unknown field, wrong type, bad instant, a write without the epoch, or an Agent Substrate actor's write without `at`. |
+| invalid_argument | 400 | Unknown or missing field, wrong type, a value the field does not take, bad instant, a write without the epoch, or an Agent Substrate actor's write without `at`. |
 | tool_error | 400 | The operation refused the request for a reason in its message. |

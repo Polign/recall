@@ -182,13 +182,15 @@ func (h *harness) isOpen(ctx context.Context, callID string) (bool, stateAnswer,
 	if err != nil || a.Status != http.StatusOK {
 		return false, a, err
 	}
-	var open []struct {
-		CallID string `json:"call_id"`
+	var open struct {
+		Actions []struct {
+			CallID string `json:"call_id"`
+		} `json:"actions"`
 	}
 	if err := json.Unmarshal(a.Body, &open); err != nil {
 		return false, a, err
 	}
-	for _, act := range open {
+	for _, act := range open.Actions {
 		if act.CallID == callID {
 			return true, a, nil
 		}

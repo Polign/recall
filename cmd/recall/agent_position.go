@@ -24,9 +24,11 @@ const (
 	headerPosition   = "Recall-Position"
 )
 
-// positionWrites are the tools At applies to: the writes that move the
-// position, and end_action, which settles what a begin started.
+// positionWrites are the tools At applies to: every write to the agent's
+// records. end_action, the pointers and the outputs do not move the position,
+// but a process restored to an earlier point must not write them either.
 var positionWrites = map[string]bool{
+	"store_output": true, "set_pointer": true, "remove_pointer": true,
 	"record_turn": true, "begin_action": true, "end_action": true, "update_working_state": true, "agent_milestone": true,
 }
 
@@ -34,14 +36,21 @@ var positionWrites = map[string]bool{
 type callerKey struct{}
 
 type caller struct {
+	// http means the call came over HTTP, where a request has no session to
+	// say who holds an agent.
+	http bool
+	// epoch is the lease epoch the call presents, zero for none.
+	epoch uint64
+	// needsAt means the caller's writes must carry its position.
+	needsAt bool
 	// bound means the credential fixes the agent (a Kubernetes key, a
 	// Substrate actor token): the server holds the lease for it, resumes it
 	// in place, and releases it when it goes idle.
 	bound bool
 }
 
-func withCaller(ctx context.Context, p principal) context.Context {
-	return context.WithValue(ctx, callerKey{}, caller{bound: p.Agent != ""})
+func withCaller(ctx context.Context, p principal, epoch uint64) context.Context {
+	return context.WithValue(ctx, callerKey{}, caller{http: true, epoch: epoch, bound: p.Agent != "", needsAt: p.Substrate})
 }
 
 func callerFrom(ctx context.Context) caller {
@@ -95,47 +104,49 @@ func parseAt(raw json.RawMessage) (*recall.Position, error) {
 }
 
 // ifPosition folds the If-Position header into the arguments as "at". The
-// two must agree when both are given. It reports whether the call carries a
-// position at all.
-func ifPosition(r *http.Request, args json.RawMessage) (json.RawMessage, bool, *httpError) {
+// two must agree when both are given.
+func ifPosition(r *http.Request, args json.RawMessage) (json.RawMessage, *httpError) {
 	var m map[string]json.RawMessage
 	if err := json.Unmarshal(args, &m); err != nil {
-		return nil, false, &httpError{http.StatusBadRequest, "invalid_argument", "arguments must be a JSON object"}
+		return nil, &httpError{http.StatusBadRequest, "invalid_argument", "arguments must be a JSON object"}
 	}
 	h := strings.TrimSpace(r.Header.Get(headerIfPosition))
 	if h == "" {
-		_, present := m["at"]
-		return args, present, nil
+		return args, nil
 	}
 	hp, err := recall.ParsePosition(h)
 	if err != nil {
-		return nil, false, &httpError{http.StatusBadRequest, "invalid_argument", "If-Position must be turns.actions.state, the position the last answer carried"}
+		return nil, &httpError{http.StatusBadRequest, "invalid_argument", "If-Position must be turns.actions.state, the position the last answer carried"}
 	}
 	if raw, ok := m["at"]; ok {
 		bp, err := parseAt(raw)
 		if err != nil {
-			return nil, false, &httpError{http.StatusBadRequest, "invalid_argument", err.Error()}
+			return nil, &httpError{http.StatusBadRequest, "invalid_argument", err.Error()}
 		}
 		if bp != nil && *bp != hp {
-			return nil, false, &httpError{http.StatusBadRequest, "invalid_argument", "If-Position and the at field disagree"}
+			return nil, &httpError{http.StatusBadRequest, "invalid_argument", "If-Position and the at field disagree"}
 		}
 	}
 	m["at"], _ = json.Marshal(hp.String())
 	out, err := json.Marshal(m)
 	if err != nil {
-		return nil, false, &httpError{http.StatusBadRequest, "invalid_argument", err.Error()}
+		return nil, &httpError{http.StatusBadRequest, "invalid_argument", err.Error()}
 	}
-	return out, true, nil
+	return out, nil
 }
 
-// withPosition adds the position to an object answer. Other answers (lists)
-// are left as they are; the header carries the position for them.
+// withPosition adds the position to an answer. Every State API answer is an
+// object, lists included, so there is room for it.
 func withPosition(out string, pos recall.Position) string {
+	return withField(out, "position", pos)
+}
+
+func withField(out, name string, value any) string {
 	var m map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(out), &m); err != nil {
 		return out
 	}
-	m["position"], _ = json.Marshal(pos)
+	m[name], _ = json.Marshal(value)
 	b, err := json.Marshal(m)
 	if err != nil {
 		return out
@@ -155,4 +166,19 @@ func writeStateError(w http.ResponseWriter, err error) {
 		return
 	}
 	writeError(w, status, code, err.Error())
+}
+
+// stateToolError is a State API failure as an MCP tool result. The code and,
+// for a position error, the positions are in structuredContent, in the shape
+// HTTP answers with, so a client never has to read the message. The text
+// starts with the code for a model, or a client that shows only text.
+func stateToolError(code, message string, err error) map[string]any {
+	out := toolResult(code+": "+message, true)
+	body := map[string]any{"error": map[string]any{"code": code, "message": message}}
+	var pe *recall.PositionError
+	if errors.As(err, &pe) {
+		body["position"], body["at"] = pe.Position, pe.At
+	}
+	out["structuredContent"] = body
+	return out
 }

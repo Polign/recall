@@ -28,6 +28,42 @@
 - Go: `BackendDriver.URLEnv` and `BackendDriver.KeyEnv`, deprecated in
   0.23.0, are removed. Delete them from a driver that sets them.
 
+State API, the last breaking changes planned before 1.0. Stored records do
+not change. Upgrade the Python client (`polign-recall`) before a server it
+reaches over HTTP: 0.28 reads both the old and the new answers, and earlier
+clients cannot read the new lists.
+
+- **`recall serve` releases an agent whose holder goes quiet.** With a plain
+  key, the server kept a crashed caller's agent until it restarted. Now an
+  agent is released after `-agent-idle` (default 5 minutes) with no call from
+  its holder. For a tool that runs longer, call the new `agent_renew`
+  (`POST /v1/agent/renew`), about every third of the `idle_seconds` that
+  `agent_resume`, `agent_acquire` and `agent_renew` answer. The Python client
+  does this for you. `-agent-idle 0` keeps agents held as before.
+- `agent_acquire` gives a deferred agent's epoch to one caller. After that, a
+  call over HTTP with a plain key must present the epoch, or it gets
+  `409 already_resumed`. Before, anyone with the key got the holder's epoch,
+  and the holder's running actions were settled under it.
+- A `call_id` or `message_id` already used for something else is refused with
+  `409 id_conflict`. Before, the new call got the other call's result and the
+  new message was dropped. Make ids unique for the agent.
+- Agent Substrate: `set_pointer`, `remove_pointer` and `store_output` take
+  `at`, and an actor must send it on them. Every write over `/mcp` needs it
+  too, as over `/v1/agent/`.
+- `recent_turns`, `list_pointers`, `pending_actions` and
+  `working_state_history` answer an object with the list under `turns`,
+  `pointers`, `actions` or `states`, and `position`. The Python methods still
+  return lists.
+- Errors: a value a field does not take is `invalid_argument`, a missing
+  action or output is `404 not_found`, and ending an action again with
+  another outcome is `409 action_conflict`. All were `tool_error`. Over MCP,
+  a State API error now starts with its code, and `structuredContent` has the
+  code and positions. Read the code, not the message.
+- The agent tools refuse unknown arguments, as documented, and calls without
+  a required one. A misspelled `message_id` used to be dropped.
+- Go: `StoreOutput`, `SetPointer` and `RemovePointer` take write options.
+  Calls compile unchanged; an interface that names these methods does not.
+
 A setup saved by any earlier release is still read, and
 `~/.config/polign/recall` is still the home when it holds one.
 
@@ -35,6 +71,30 @@ A setup saved by any earlier release is still read, and
 
 - The State API will be part of the 1.0 promise. `STABILITY.md` no longer
   allows 1.0 to leave it out.
+
+### Added
+
+- Go: `Agent.Renew`, `Agent.EditWorkingState`, `At` on pointers and outputs,
+  and `ErrIDConflict`, `ErrActionEnded`, `ErrNotFound` and
+  `ErrInvalidArgument`.
+
+### Fixed
+
+- A caller bound to its agent (a Kubernetes key, an Agent Substrate actor) is
+  resumed in place when it still sends the epoch it was first given, as the
+  Python client does. It was refused with `not_resumed` or `lease_lost`.
+- Resuming in place no longer settles the actions the caller is running. A
+  read-only one was abandoned, and its `end_action` then failed.
+- Working state updates made at the same time no longer lose each other's
+  fields.
+- A repeated `message_id` is recognized however old it is, and after a
+  deferred resume also when the previous holder recorded it.
+- An outcome settled after a crash is recorded as a turn before its action
+  ends. A second crash between the two no longer loses it.
+- A refresh during a write no longer moves the agent's counters back.
+- When settling actions fails during a resume or acquire over HTTP, the agent
+  can be resumed or acquired again at once, instead of staying held with an
+  epoch no one was given.
 
 ## [0.27.0] - 2026-12-01
 

@@ -377,6 +377,10 @@ func (s *mcpServer) callTool(ctx context.Context, params json.RawMessage) (any, 
 	if err != nil {
 		// A failed tool call is a result, not a protocol error: the model
 		// reads the message and can correct the call itself.
+		if s.agents != nil && agentTools[p.Name] {
+			_, code := stateError(err)
+			return stateToolError(code, err.Error(), err), nil
+		}
 		return toolResult(err.Error(), true), nil
 	}
 	return toolResult(out, false), nil

@@ -54,8 +54,8 @@ func TestServeNewSessionTakesOverAnAbandonedAgent(t *testing.T) {
 	}
 
 	// The old pod's key reaches the namespace but no longer the agent.
-	for _, tool := range []string{"update_working_state", "agent_release"} {
-		out, isErr := rpc(t, srv, "rcl_pod1", tool, `{"agent_id":"run-1","progress":"stale write"}`)
+	for tool, args := range map[string]string{"update_working_state": `{"agent_id":"run-1","progress":"stale write"}`, "agent_release": `{"agent_id":"run-1"}`} {
+		out, isErr := rpc(t, srv, "rcl_pod1", tool, args)
 		if !isErr || !strings.Contains(out, `resumed by session "pool-bbbbb"`) {
 			t.Errorf("%s from the old pod: %v %s", tool, isErr, out)
 		}

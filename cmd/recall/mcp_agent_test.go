@@ -197,7 +197,7 @@ func TestAgentToolsActionsSurviveACrash(t *testing.T) {
 		t.Fatal("ending an action again with a different outcome succeeded")
 	}
 	out, err := callTool(t, next, "pending_actions", map[string]any{"agent_id": "shop-1"})
-	if err != nil || out != "[]" {
+	if err != nil || !strings.HasPrefix(out, `{"actions":[],`) {
 		t.Fatalf("pending after settling = %s, %v", out, err)
 	}
 	more := mustTool(t, next, "begin_action", map[string]any{"agent_id": "shop-1", "tool": "lookup_order", "class": "pure"})

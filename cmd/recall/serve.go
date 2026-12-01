@@ -205,8 +205,8 @@ type serveConfig struct {
 	open      bool
 	text      bool
 	agents    bool // expose the resume tools when the backend has leases
-	// agentIdle releases an agent held for a bound credential after this
-	// long without a call; zero never does.
+	// agentIdle releases an agent whose holder has not called for this
+	// long; zero never does.
 	agentIdle time.Duration
 }
 
@@ -389,6 +389,7 @@ func (f *frontDoor) handleMCP(w http.ResponseWriter, r *http.Request, p principa
 		w.WriteHeader(http.StatusAccepted)
 		return
 	}
+	var epoch uint64
 	if req.Method == "tools/call" {
 		var call struct {
 			Name      string          `json:"name"`
@@ -399,17 +400,17 @@ func (f *frontDoor) handleMCP(w http.ResponseWriter, r *http.Request, p principa
 			return
 		}
 		args, herr := checkIdentity(p, call.Arguments)
-		if herr == nil && s.agents != nil && agentTools[call.Name] {
+		stateCall := s.agents != nil && agentTools[call.Name]
+		if herr == nil && stateCall {
 			// A State API call may carry the lease epoch here too; when it
 			// does, it is checked. The MCP contract does not require it.
-			var epoch uint64
-			var present bool
-			if args, epoch, present, herr = leaseEpoch(r, args); herr == nil && present {
-				herr = checkLease(s, p, call.Name, args, epoch, present, false)
+			if args, epoch, herr = leaseEpoch(r, args); herr == nil {
+				args, herr = ifPosition(r, args)
 			}
-			if herr == nil {
-				args, _, herr = ifPosition(r, args)
-			}
+		}
+		if herr != nil && stateCall {
+			writeJSON(w, http.StatusOK, rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: stateToolError(herr.code, herr.message, nil)})
+			return
 		}
 		if herr != nil {
 			// A refused identity is a tool result, as every tool failure is,
@@ -420,7 +421,7 @@ func (f *frontDoor) handleMCP(w http.ResponseWriter, r *http.Request, p principa
 		params, _ := json.Marshal(map[string]any{"name": call.Name, "arguments": args})
 		req.Params = params
 	}
-	result, rerr := s.dispatch(withCaller(withSession(r.Context(), p.Session), p), req.Method, req.Params)
+	result, rerr := s.dispatch(withCaller(withSession(r.Context(), p.Session), p, epoch), req.Method, req.Params)
 	writeJSON(w, http.StatusOK, rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: result, Error: rerr})
 }
 
@@ -442,6 +443,7 @@ var restTools = map[string]string{
 var restAgentVerbs = map[string]string{
 	"resume":                "agent_resume",
 	"acquire":               "agent_acquire",
+	"renew":                 "agent_renew",
 	"release":               "agent_release",
 	"context":               "agent_context",
 	"milestone":             "agent_milestone",
@@ -472,15 +474,15 @@ func stateWrite(tool string) bool {
 
 // leaseEpoch reads the lease epoch a State API request presents: the If-Lease
 // header as <agent_id>:<epoch>, or an epoch field in the body, which is
-// removed before the tool sees the arguments. It reports whether one was
-// given.
-func leaseEpoch(r *http.Request, args json.RawMessage) (json.RawMessage, uint64, bool, *httpError) {
+// removed before the tool sees the arguments. Zero means none was given. The
+// agent runtime checks it when it looks the agent up.
+func leaseEpoch(r *http.Request, args json.RawMessage) (json.RawMessage, uint64, *httpError) {
 	if len(strings.TrimSpace(string(args))) == 0 || string(args) == "null" {
 		args = json.RawMessage("{}")
 	}
 	var m map[string]json.RawMessage
 	if err := json.Unmarshal(args, &m); err != nil {
-		return nil, 0, false, &httpError{http.StatusBadRequest, "invalid_argument", "arguments must be a JSON object"}
+		return nil, 0, &httpError{http.StatusBadRequest, "invalid_argument", "arguments must be a JSON object"}
 	}
 	var agentID string
 	if raw, ok := m["agent_id"]; ok {
@@ -490,7 +492,7 @@ func leaseEpoch(r *http.Request, args json.RawMessage) (json.RawMessage, uint64,
 	present := false
 	if raw, ok := m["epoch"]; ok {
 		if err := json.Unmarshal(raw, &epoch); err != nil || epoch == 0 {
-			return nil, 0, false, &httpError{http.StatusBadRequest, "invalid_argument", "epoch must be the positive integer agent_resume returned"}
+			return nil, 0, &httpError{http.StatusBadRequest, "invalid_argument", "epoch must be the positive integer agent_resume returned"}
 		}
 		present = true
 		delete(m, "epoch")
@@ -499,43 +501,21 @@ func leaseEpoch(r *http.Request, args json.RawMessage) (json.RawMessage, uint64,
 		name, ep, ok := strings.Cut(h, ":")
 		n, err := strconv.ParseUint(strings.TrimSpace(ep), 10, 64)
 		if !ok || err != nil || n == 0 {
-			return nil, 0, false, &httpError{http.StatusBadRequest, "invalid_argument", "If-Lease must be <agent_id>:<epoch>, with the epoch agent_resume returned"}
+			return nil, 0, &httpError{http.StatusBadRequest, "invalid_argument", "If-Lease must be <agent_id>:<epoch>, with the epoch agent_resume returned"}
 		}
 		if name = strings.TrimSpace(name); name != agentID {
-			return nil, 0, false, &httpError{http.StatusBadRequest, "invalid_argument", fmt.Sprintf("If-Lease names agent %q but the call is for %q", name, agentID)}
+			return nil, 0, &httpError{http.StatusBadRequest, "invalid_argument", fmt.Sprintf("If-Lease names agent %q but the call is for %q", name, agentID)}
 		}
 		if present && n != epoch {
-			return nil, 0, false, &httpError{http.StatusBadRequest, "invalid_argument", "If-Lease and the epoch field disagree"}
+			return nil, 0, &httpError{http.StatusBadRequest, "invalid_argument", "If-Lease and the epoch field disagree"}
 		}
 		epoch, present = n, true
 	}
 	out, err := json.Marshal(m)
 	if err != nil {
-		return nil, 0, false, &httpError{http.StatusBadRequest, "invalid_argument", err.Error()}
+		return nil, 0, &httpError{http.StatusBadRequest, "invalid_argument", err.Error()}
 	}
-	return out, epoch, present, nil
-}
-
-// checkLease enforces the lease epoch on a State API call. With require, a
-// write must carry one unless the credential is bound to the agent, in which
-// case the server holds the lease for the key. An epoch that is carried, on
-// any call, must be the one issued for the agent this server holds.
-func checkLease(s *mcpServer, p principal, tool string, args json.RawMessage, epoch uint64, present, require bool) *httpError {
-	if !present {
-		if require && stateWrite(tool) && p.Agent == "" {
-			return &httpError{http.StatusBadRequest, "invalid_argument", "a State API write carries the lease epoch agent_resume returned: If-Lease: <agent_id>:<epoch>, or \"epoch\" in the body"}
-		}
-		return nil
-	}
-	var in struct {
-		AgentID string `json:"agent_id"`
-	}
-	_ = json.Unmarshal(args, &in)
-	if err := s.agents.checkEpoch(in.AgentID, epoch); err != nil {
-		status, code := stateError(err)
-		return &httpError{status, code, err.Error()}
-	}
-	return nil
+	return out, epoch, nil
 }
 
 // stateError maps a State API failure to an HTTP status and error code.
@@ -558,6 +538,14 @@ func stateError(err error) (int, string) {
 		return http.StatusConflict, "position_behind"
 	case errors.Is(err, recall.ErrPositionAhead):
 		return http.StatusConflict, "position_ahead"
+	case errors.Is(err, recall.ErrIDConflict):
+		return http.StatusConflict, "id_conflict"
+	case errors.Is(err, recall.ErrActionEnded):
+		return http.StatusConflict, "action_conflict"
+	case errors.Is(err, recall.ErrNotFound):
+		return http.StatusNotFound, "not_found"
+	case errors.Is(err, recall.ErrInvalidArgument):
+		return http.StatusBadRequest, "invalid_argument"
 	case errors.Is(err, recall.ErrLeaseUnsupported):
 		return http.StatusNotImplemented, "unsupported"
 	case strings.HasPrefix(err.Error(), "arguments:"):
@@ -610,25 +598,20 @@ func (f *frontDoor) handleAgentREST(w http.ResponseWriter, r *http.Request, p pr
 		writeError(w, herr.status, herr.code, herr.message)
 		return
 	}
-	args, epoch, present, herr := leaseEpoch(r, args)
-	if herr == nil {
-		herr = checkLease(s, p, tool, args, epoch, present, true)
+	args, epoch, herr := leaseEpoch(r, args)
+	if herr == nil && epoch == 0 && stateWrite(tool) && p.Agent == "" {
+		// A credential bound to the agent needs none: the server holds the
+		// lease for it.
+		herr = &httpError{http.StatusBadRequest, "invalid_argument", "a State API write carries the lease epoch agent_resume returned: If-Lease: <agent_id>:<epoch>, or \"epoch\" in the body"}
 	}
-	var hasAt bool
 	if herr == nil {
-		args, hasAt, herr = ifPosition(r, args)
-	}
-	if herr == nil && p.Substrate && positionWrites[tool] && !hasAt {
-		// A Substrate actor can be reverted to an earlier snapshot at any
-		// time, so each of its writes says where it believes the records
-		// stand.
-		herr = &httpError{http.StatusBadRequest, "invalid_argument", "an Agent Substrate actor's write carries the position the last answer returned: If-Position: <turns.actions.state>, or \"at\" in the body"}
+		args, herr = ifPosition(r, args)
 	}
 	if herr != nil {
 		writeError(w, herr.status, herr.code, herr.message)
 		return
 	}
-	ctx, pos := withPositionSink(withCaller(withSession(r.Context(), p.Session), p))
+	ctx, pos := withPositionSink(withCaller(withSession(r.Context(), p.Session), p, epoch))
 	out, err := s.runTool(ctx, tool, args)
 	if err != nil {
 		writeStateError(w, err)
@@ -853,7 +836,7 @@ func cmdServe(global *dbFlags, args []string) error {
 	typed := fs.Bool("typed", os.Getenv("RECALL_TYPED") == "1", "serve the typed tools instead (default on when $RECALL_TYPED is 1)")
 	open := fs.Bool("open", os.Getenv("RECALL_OPEN") == "1", "let writes define predicates; the text tools do unless -predicates is given, the typed tools only with this flag (default on when $RECALL_OPEN is 1)")
 	agent := fs.Bool("agent", true, "expose the resume tools when the backend provides leases")
-	agentIdle := fs.Duration("agent-idle", 5*time.Minute, "release an agent held for a credential bound to it (a Kubernetes key, a Substrate actor) after this long without a call; its next call resumes it. 0 keeps it held")
+	agentIdle := fs.Duration("agent-idle", 5*time.Minute, "release an agent after this long without a call from its holder, so a crashed caller does not keep it. A caller that runs longer tools calls agent_renew; one bound to the agent (a Kubernetes key, a Substrate actor) has it resumed by its next call. 0 keeps agents held, even for a caller that is gone")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
