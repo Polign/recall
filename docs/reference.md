@@ -74,7 +74,7 @@ unless `-embed-model` names one:
 | none | word search (`lexical`) | nowhere |
 
 `-embed-model` takes `local` (the built-in model; its weights download once
-into `~/.config/polign/recall/models` or `$RECALL_MODEL_DIR`),
+into `models/` under Recall's home, or `$RECALL_MODEL_DIR`),
 `openai:<model>[@dim]`, `ollama:<model>`,
 `voyage:<model>[@dim]` (reads `VOYAGE_API_KEY`) or `lexical`. `-embed-url`
 still names a service that answers `POST /embed {"text": ...}` with
@@ -347,7 +347,7 @@ across the server's 1,000-row page limit.
 ```go
 backend, err := polign.New(polign.Config{
     BaseURL: "http://127.0.0.1:23000",
-    APIKey: os.Getenv("POLIGN_API_KEY"),
+    APIKey: os.Getenv("RECALL_BACKEND_KEY"),
 })
 if err != nil { return err }
 client, err := recall.NewClient(recall.Config{

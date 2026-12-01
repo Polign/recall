@@ -117,7 +117,8 @@ class TransportTests(unittest.TestCase):
             self.assertIsNotNone(memory._process.poll())
 
 
-@unittest.skipUnless(os.environ.get("RECALL_TEST_POLIGN"), "set RECALL_TEST_POLIGN and POLIGN_URL for integration")
+@unittest.skipUnless(os.environ.get("RECALL_TEST_POLIGN") and os.environ.get("RECALL_BACKEND_URL"),
+                     "set RECALL_TEST_POLIGN, RECALL_BACKEND=polign and RECALL_BACKEND_URL for integration")
 class IntegrationTests(unittest.TestCase):
     def connect(self):
         return Client(command=[os.environ["RECALL_TEST_POLIGN"], "mcp", "-memory-only", "-write", "-typed"])
@@ -182,7 +183,8 @@ class IntegrationTests(unittest.TestCase):
             self.assertEqual(memory.recall(subject, "note"), [])
 
 
-@unittest.skipUnless(os.environ.get("RECALL_TEST_POLIGN"), "set RECALL_TEST_POLIGN and POLIGN_URL for integration")
+@unittest.skipUnless(os.environ.get("RECALL_TEST_POLIGN") and os.environ.get("RECALL_BACKEND_URL"),
+                     "set RECALL_TEST_POLIGN, RECALL_BACKEND=polign and RECALL_BACKEND_URL for integration")
 class AgentIntegrationTests(unittest.TestCase):
     def connect(self):
         return Client(command=[os.environ["RECALL_TEST_POLIGN"], "mcp", "-memory-only", "-write", "-agent", "-typed"],

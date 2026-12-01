@@ -556,7 +556,8 @@ def _server() -> tuple[list[str], list[str]]:
 
 
 # The variables that name a database, in the spelling recall 0.23 reads and
-# the ones each backend had before it. A client that names a database strips
+# the ones each backend had before it, which an older binary still reads and
+# 0.28 refuses. A client that names a database strips
 # all of them from the environment it hands the binary, so the binary resolves
 # exactly what the caller gave.
 _DATABASE_VARS = ("RECALL_BACKEND", "RECALL_BACKEND_URL", "RECALL_BACKEND_KEY",
@@ -836,7 +837,7 @@ class Client:
     `Client.from_env()`, which reads RECALL_URL and the credential variables.
 
     Environment overrides extend the inherited environment. Credentials belong
-    in POLIGN_API_KEY, not command-line arguments. `inherit_env=False` hands
+    in RECALL_BACKEND_KEY, not command-line arguments. `inherit_env=False` hands
     the process only what it needs from this one (PATH, the home and
     temporary directories, and the RECALL_* and POLIGN_* variables) plus
     `env`, so that no other key or token in this process reaches it; use it
@@ -869,7 +870,7 @@ class Client:
     `extract_model` names the model that works out the statements in text
     remembered without any, as "provider:model": "anthropic:claude-opus-5-5",
     "openai:<model>", or "ollama:<model>". Keys come from ANTHROPIC_API_KEY or
-    OPENAI_API_KEY. POLIGN_EXTRACT_MODEL in the environment does the same.
+    OPENAI_API_KEY. RECALL_EXTRACT_MODEL in the environment does the same.
 
     The client serves the text tools unless told otherwise: `remember(text=...)`,
     `ask(question)` and `forget_text(...)`, with no predicates anywhere. The

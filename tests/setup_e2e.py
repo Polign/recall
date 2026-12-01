@@ -23,8 +23,8 @@ cli = str(Path(sys.argv[1]).resolve())
 server = str(Path(sys.argv[2]).resolve())
 with tempfile.TemporaryDirectory(prefix="recall setup 'test ") as tmp:
     root = Path(tmp)
-    env = {k: v for k, v in os.environ.items() if not k.startswith("POLIGN_")}
-    env["POLIGN_RECALL_HOME"] = str(root)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("POLIGN_", "RECALL_"))}
+    env["RECALL_HOME"] = str(root)
     occupied = []
     for port in (23000, 23001):
         sock = socket.socket()
@@ -95,9 +95,15 @@ with tempfile.TemporaryDirectory(prefix="recall setup 'test ") as tmp:
             require(error.code == 401, "anonymous access did not return 401")
         run("doctor")
         before = (root / "config.json").read_bytes()
+        # A rerun keeps the saved connection, so it never looks at names
+        # removed in 0.28.0.
         run("setup", "-no-plugin", extra_env={"POLIGN_URL": "http://127.0.0.1:1", "POLIGN_COLLECTION": "wrong"})
         require((root / "config.json").read_bytes() == before, "rerun changed saved connection")
         require(runtime()["pid"] == first["pid"], "rerun started a second server")
+        # Where one would have decided, the command stops and says so.
+        for name, new in (("POLIGN_URL", "RECALL_BACKEND_URL"), ("POLIGN_RECALL_HOME", "RECALL_HOME")):
+            refused = run("doctor", expected=1, extra_env={name: "http://127.0.0.1:1", "RECALL_HOME": "" if new == "RECALL_HOME" else str(root)})
+            require(name in refused.stderr and new in refused.stderr, f"{name} was not refused: {refused.stderr}")
         run("setup", "-url", "http://127.0.0.1:1", "-no-plugin", expected=1)
         require((root / "config.json").read_bytes() == before, "failed setup replaced working configuration")
 

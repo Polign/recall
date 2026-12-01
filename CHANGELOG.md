@@ -2,6 +2,40 @@
 
 ## [Unreleased]
 
+### Breaking
+
+- The configuration names deprecated in 0.23.0 are gone. Where 0.27 would
+  have used one, `recall` now stops with an error naming its replacement,
+  because ignoring it would open a different database and memory would look
+  lost. An old name that a flag, a new name or a saved setup overrides is
+  ignored, so setting both names is fine.
+
+  | Removed | Set instead |
+  |---|---|
+  | `POLIGN_URL`, `DATABASE_URL`, `MONGODB_URI`, `QDRANT_URL` | `RECALL_BACKEND_URL`, with `RECALL_BACKEND` naming the backend |
+  | `POLIGN_API_KEY`, `MONGODB_PASSWORD`, `QDRANT_API_KEY` | `RECALL_BACKEND_KEY` |
+  | `POLIGN_COLLECTION`, `POLIGN_PREDICATES`, `POLIGN_EMBED_MODEL`, `POLIGN_EMBED_URL`, `POLIGN_EXTRACT_MODEL` | The same name under `RECALL_` |
+  | `POLIGN_RECALL_HOME` | `RECALL_HOME`, with the same directory |
+
+- **A polign_db at `http://localhost:23000` is no longer used unless you name
+  it.** If nothing names a backend and no setup is saved, memory is now kept
+  in the local database. There is no old variable to warn about here: if you
+  rely on that address, set `RECALL_BACKEND=polign` before you upgrade.
+  Nothing in that database changes, and setting it later finds it again.
+- pgvector: Recall no longer reads `PGPASSWORD` itself. The PostgreSQL driver
+  still does, when no other password is given. A password in the URL or the
+  saved setup now wins over it; before, `PGPASSWORD` won.
+- Go: `BackendDriver.URLEnv` and `BackendDriver.KeyEnv`, deprecated in
+  0.23.0, are removed. Delete them from a driver that sets them.
+
+A setup saved by any earlier release is still read, and
+`~/.config/polign/recall` is still the home when it holds one.
+
+### Changed
+
+- The State API will be part of the 1.0 promise. `STABILITY.md` no longer
+  allows 1.0 to leave it out.
+
 ## [0.27.0] - 2026-12-01
 
 ### Added

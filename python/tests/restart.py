@@ -9,7 +9,8 @@ with tempfile.TemporaryDirectory(prefix='recall-release-') as directory:
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]
     url = f'http://127.0.0.1:{port}'
-    env = {**os.environ, 'POLIGN_URL':url, 'RECALL_TEST_POLIGN':os.environ['RECALL_TEST_POLIGN'], 'PYTHONDONTWRITEBYTECODE':'1'}
+    env = {k: v for k, v in os.environ.items() if not k.startswith('POLIGN_')}
+    env |= {'RECALL_BACKEND':'polign', 'RECALL_BACKEND_URL':url, 'RECALL_TEST_POLIGN':os.environ['RECALL_TEST_POLIGN'], 'PYTHONDONTWRITEBYTECODE':'1'}
     log = open(directory+'/server.log','w+')
     def start():
         p = subprocess.Popen([os.environ['RECALL_TEST_SERVER'],'-store','fs:'+directory+'/data','-http',f'127.0.0.1:{port}','-grpc','127.0.0.1:0','-telemetry=false'],stdout=log,stderr=log,env=env)

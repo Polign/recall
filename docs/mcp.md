@@ -52,8 +52,9 @@ And these configure the memory itself:
 | `RECALL_PREDICATES` | Path to a custom registry of allowed memory types | Built-in registry |
 
 The names used before 0.23.0 (`POLIGN_URL`, `POLIGN_API_KEY`,
-`POLIGN_COLLECTION` and the rest, and each backend's own URL variable) keep
-working, with one line on stderr naming the new one.
+`POLIGN_COLLECTION` and the rest, and each backend's own URL variable) were
+removed in 0.28.0. Where 0.27 would have used one, `recall` stops and names
+its replacement rather than open a different database.
 
 For hosts using the common `mcpServers` configuration format:
 

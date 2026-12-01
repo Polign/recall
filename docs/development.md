@@ -67,7 +67,9 @@ HTTP servers. The local backend's download of `polign-server` is tested
 against a fake release; nothing is fetched. When polign_db releases, bump
 `ServerVersion` and the six checksums in `backend/local/fetch.go` from that
 release's `checksums.txt` (`dl.polign.com/<version>/checksums.txt`). Python's optional live integration test requires
-`RECALL_TEST_POLIGN` (the CLI executable) and `POLIGN_URL`.
+`RECALL_TEST_POLIGN` (the CLI executable), `RECALL_BACKEND=polign` and
+`RECALL_BACKEND_URL` naming a throwaway server; without a URL it is skipped,
+so it never writes to a saved setup.
 
 The Qdrant backend runs the shared conformance suite when `RECALL_QDRANT_URL`
 names a server, and skips it otherwise:

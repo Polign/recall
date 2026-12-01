@@ -86,8 +86,9 @@ in the environment, then what `recall setup` saved, then a local database in
 `~/.local/share/recall` that it runs itself and that every agent on the
 machine shares. So a bare `Client()` works on a fresh machine with nothing
 configured. The names used before recall 0.23 (`POLIGN_URL` and the rest)
-still work in the environment, and a client given `backend=` against an older
-binary says the same thing in the names that binary knows. `Client.database`
+were removed in 0.28: where one would have been used, `recall` stops and names
+its replacement. A client given `backend=` against a binary older than 0.23
+still says the same thing in the names that binary knows. `Client.database`
 says where memory ended up, as the binary resolved it: a `Database` with the
 `backend`, the `url` (a directory for local) and, for local, the loopback
 `server` address; `None` from a binary older than 0.23 or a `recall serve`.
@@ -101,7 +102,7 @@ from polign_db 0.13 or earlier. `command=[...]` overrides all of these.
 
 The model is `provider:model`: `anthropic:<model>`, `openai:<model>`, or
 `ollama:<model>`, with keys from `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`.
-`POLIGN_EXTRACT_MODEL` in the environment does the same.
+`RECALL_EXTRACT_MODEL` in the environment does the same.
 
 The `recall` process inherits this process's environment, plus whatever
 `env=` passes. A host that holds keys for many services can keep them from
@@ -139,7 +140,7 @@ here too, and each `Change` also carries its `subject`, `predicate`, and the
 beliefs `before` and `after`.
 
 Read `predicates()` for the vocabulary: the starter registry, or the file
-named by `POLIGN_PREDICATES`. `remember(text=..., statements=[...])` accepts
+named by `RECALL_PREDICATES`. `remember(text=..., statements=[...])` accepts
 proposals from your agent's model; every statement must have subject,
 predicate, typed value, and evidence quoting the text exactly. A proposal
 that names an unlisted predicate is dropped, and the whole text is kept as a
