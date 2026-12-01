@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-01
+
 ### Added
 
 - `recall agent list`, `show` and `settle`: look at agents from a terminal.
