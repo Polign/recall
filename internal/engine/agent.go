@@ -278,6 +278,9 @@ type Agent struct {
 	// a repeated turn or action is found without a read.
 	messages map[string]int64
 	calls    map[string]int64
+	// msgFloor is the newest turn whose message id may be missing from
+	// messages: a miss asks the records only when there is one.
+	msgFloor int64
 
 	lease *agentLease
 }
@@ -324,20 +327,20 @@ func (c *Client) Resume(ctx context.Context, req ResumeRequest) (*Agent, error) 
 		return nil, fmt.Errorf("recall: context must not be nil")
 	}
 	if !agentIDPattern.MatchString(req.AgentID) {
-		return nil, fmt.Errorf("recall: agent id must be 1-128 letters, digits, '.', '_' or '-', got %q", req.AgentID)
+		return nil, invalidf("recall: agent id must be 1-128 letters, digits, '.', '_' or '-', got %q", req.AgentID)
 	}
 	collection := strings.TrimSpace(req.Collection)
 	if collection == "" {
 		collection = c.collection + "_agents"
 	}
 	if collection == c.collection {
-		return nil, fmt.Errorf("recall: agent records need their own collection, not the memory collection %q", c.collection)
+		return nil, invalidf("recall: agent records need their own collection, not the memory collection %q", c.collection)
 	}
 	if req.Unleased && req.Deferred {
-		return nil, fmt.Errorf("recall: a resume is either unleased or deferred, not both")
+		return nil, invalidf("recall: a resume is either unleased or deferred, not both")
 	}
 	if req.TokenBudget < 0 || req.LeaseTTL < 0 {
-		return nil, fmt.Errorf("recall: token budget and lease ttl must not be negative")
+		return nil, invalidf("recall: token budget and lease ttl must not be negative")
 	}
 	threshold := req.OutputThreshold
 	if threshold == 0 {
@@ -397,21 +400,7 @@ func (a *Agent) AcquireLease(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	heads, _, err := a.list(ctx, recWorkingHead, nil, 1)
-	if err == nil && len(heads) > 0 {
-		var ws WorkingState
-		if err = decodeBody(heads[0], &ws); err == nil && ws.Version > a.state.Version {
-			a.state = ws
-		}
-	}
-	var latest, latestAct int64
-	if err == nil {
-		latest, err = a.latestTurn(ctx, a.turnSeq)
-	}
-	if err == nil {
-		latestAct, err = a.latestAction(ctx, max(a.actSeq, a.state.ActionSeq))
-	}
-	if err != nil {
+	if _, err := a.catchUpLocked(ctx); err != nil {
 		// Holding a lease this process cannot safely write under helps
 		// nobody; hand it back so a retry starts clean.
 		releaseCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -419,13 +408,20 @@ func (a *Agent) AcquireLease(ctx context.Context) error {
 		_ = l.release(releaseCtx)
 		return err
 	}
-	a.turnSeq = max(a.turnSeq, latest)
-	a.actSeq = max(a.actSeq, latestAct)
 	a.lease = l
 	if !a.req.NoKeepAlive {
 		l.keepAlive()
 	}
 	return nil
+}
+
+// Renew renews the lease if it is due and fails with ErrLeaseLost when
+// another process has taken the agent over. The lease is renewed in the
+// background too; a caller uses this to check that it still holds the agent.
+func (a *Agent) Renew(ctx context.Context) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.writable(ctx)
 }
 
 // LeaseHeld reports whether this process holds the agent's lease: always
@@ -472,6 +468,14 @@ func (a *Agent) Release(ctx context.Context) error {
 // earlier snapshot, writing a version that already exists, gets
 // ErrPositionBehind and the newer state is left alone.
 func (a *Agent) UpdateWorkingState(ctx context.Context, ws WorkingState, opts ...WriteOption) (WorkingState, error) {
+	return a.EditWorkingState(ctx, func(WorkingState) (WorkingState, error) { return ws, nil }, opts...)
+}
+
+// EditWorkingState supersedes the working state with what edit makes of the
+// current one. No other write of this Agent runs in between, so two edits of
+// different fields both land. edit runs with the agent locked and must not
+// call back into it. Otherwise it is UpdateWorkingState.
+func (a *Agent) EditWorkingState(ctx context.Context, edit func(WorkingState) (WorkingState, error), opts ...WriteOption) (WorkingState, error) {
 	o := applyWriteOptions(opts)
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -479,6 +483,10 @@ func (a *Agent) UpdateWorkingState(ctx context.Context, ws WorkingState, opts ..
 		return WorkingState{}, err
 	}
 	if err := a.checkAtLocked(o.at); err != nil {
+		return WorkingState{}, err
+	}
+	ws, err := edit(cloneWorkingState(a.state))
+	if err != nil {
 		return WorkingState{}, err
 	}
 	next := cloneWorkingState(ws)
@@ -525,14 +533,15 @@ func (a *Agent) UpdateWorkingState(ctx context.Context, ws WorkingState, opts ..
 func (a *Agent) Milestone(ctx context.Context, name, progress string, opts ...WriteOption) (WorkingState, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
-		return WorkingState{}, fmt.Errorf("recall: milestone needs a name")
+		return WorkingState{}, invalidf("recall: milestone needs a name")
 	}
-	ws := a.WorkingState()
-	ws.LastMilestone = name
-	if progress = strings.TrimSpace(progress); progress != "" {
-		ws.Progress = progress
-	}
-	return a.UpdateWorkingState(ctx, ws, opts...)
+	return a.EditWorkingState(ctx, func(ws WorkingState) (WorkingState, error) {
+		ws.LastMilestone = name
+		if progress := strings.TrimSpace(progress); progress != "" {
+			ws.Progress = progress
+		}
+		return ws, nil
+	}, opts...)
 }
 
 // WorkingStateHistory returns earlier working states, newest first.
@@ -563,7 +572,8 @@ func (a *Agent) WorkingStateHistory(ctx context.Context, limit int) ([]WorkingSt
 // stored as an output, and the turn keeps its opening and a reference.
 //
 // A turn whose MessageID is already recorded is returned as recorded, and
-// nothing is written: the first one stands. With At, a write from a position
+// nothing is written. If its role, name or content is different it is another
+// message, and the call fails with ErrIDConflict. With At, a write from a position
 // the records have moved past fails with ErrPositionBehind. On a CreateBackend
 // a turn seq already used fails the same way, so a process restored from an
 // earlier snapshot cannot replace its later turns.
@@ -571,30 +581,47 @@ func (a *Agent) RecordTurn(ctx context.Context, t Turn, opts ...WriteOption) (Tu
 	o := applyWriteOptions(opts)
 	role := strings.TrimSpace(t.Role)
 	if !validRoles[role] {
-		return Turn{}, fmt.Errorf(`recall: turn role must be "system", "user", "assistant" or "tool", got %q`, t.Role)
+		return Turn{}, invalidf(`recall: turn role must be "system", "user", "assistant" or "tool", got %q`, t.Role)
 	}
 	messageID := strings.TrimSpace(t.MessageID)
 	if len(messageID) > 256 {
-		return Turn{}, fmt.Errorf("recall: turn message id must be at most 256 bytes")
+		return Turn{}, invalidf("recall: turn message id must be at most 256 bytes")
 	}
 	if len(t.Brief) > maxBriefBytes {
-		return Turn{}, fmt.Errorf("recall: turn brief must be at most %d bytes", maxBriefBytes)
+		return Turn{}, invalidf("recall: turn brief must be at most %d bytes", maxBriefBytes)
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if err := a.writable(ctx); err != nil {
 		return Turn{}, err
 	}
-	if rec, ok, err := a.recordedTurnLocked(ctx, messageID); err != nil || ok {
-		if ok && err == nil {
-			a.repeatedLocked()
+	name := strings.TrimSpace(t.Name)
+	// repeat answers with the turn already recorded under the id, if any.
+	repeat := func() (Turn, bool, error) {
+		rec, ok, err := a.recordedTurnLocked(ctx, messageID)
+		if err != nil || !ok {
+			return Turn{}, false, err
 		}
+		same := rec.Role == role && rec.Name == name
+		if same {
+			same, err = a.sameTextLocked(ctx, rec.Content, rec.OutputRef, t.Content)
+		}
+		if err != nil {
+			return Turn{}, false, err
+		}
+		if !same {
+			return Turn{}, false, &agentError{ErrIDConflict, fmt.Sprintf("recall: message id %q is already turn %d, with a different role, name or content", messageID, rec.Seq)}
+		}
+		a.repeatedLocked()
+		return rec, true, nil
+	}
+	if rec, ok, err := repeat(); err != nil || ok {
 		return rec, err
 	}
 	if err := a.checkAtLocked(o.at); err != nil {
 		return Turn{}, err
 	}
-	turn := Turn{Seq: a.turnSeq + 1, Role: role, Name: strings.TrimSpace(t.Name), Content: t.Content, MessageID: messageID, Brief: t.Brief, At: time.Now().UTC()}
+	turn := Turn{Seq: a.turnSeq + 1, Role: role, Name: name, Content: t.Content, MessageID: messageID, Brief: t.Brief, At: time.Now().UTC()}
 	if a.threshold > 0 && estimateTokens(t.Content) > a.threshold {
 		out, err := a.storeOutputLocked(ctx, Output{Tool: turn.Name, Content: t.Content}, true)
 		if err != nil {
@@ -616,9 +643,8 @@ func (a *Agent) RecordTurn(ctx context.Context, t Turn, opts ...WriteOption) (Tu
 	if errors.Is(err, ErrRecordExists) {
 		err = a.behindLocked(ctx, err)
 		// The turn there may be this one, from a write whose answer was lost.
-		if rec, ok, rerr := a.recordedTurnLocked(ctx, messageID); rerr == nil && ok {
-			a.repeatedLocked()
-			return rec, nil
+		if rec, ok, rerr := repeat(); ok || errors.Is(rerr, ErrIDConflict) {
+			return rec, rerr
 		}
 	}
 	if err != nil {
@@ -630,11 +656,16 @@ func (a *Agent) RecordTurn(ctx context.Context, t Turn, opts ...WriteOption) (Tu
 }
 
 // StoreOutput keeps a large tool output whole. An empty Ref gets one; storing
-// under an existing ref replaces that output.
-func (a *Agent) StoreOutput(ctx context.Context, o Output) (OutputRef, error) {
+// under an existing ref replaces that output. It does not move the position,
+// but At applies.
+func (a *Agent) StoreOutput(ctx context.Context, o Output, opts ...WriteOption) (OutputRef, error) {
+	wo := applyWriteOptions(opts)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if err := a.writable(ctx); err != nil {
+		return OutputRef{}, err
+	}
+	if err := a.checkAtLocked(wo.at); err != nil {
 		return OutputRef{}, err
 	}
 	out, err := a.storeOutputLocked(ctx, o, strings.TrimSpace(o.Ref) == "")
@@ -650,7 +681,7 @@ func (a *Agent) StoreOutput(ctx context.Context, o Output) (OutputRef, error) {
 // earlier snapshot never replaces an output a later turn refers to.
 func (a *Agent) storeOutputLocked(ctx context.Context, o Output, fresh bool) (Output, error) {
 	if len(o.Content) > maxOutputBytes {
-		return Output{}, fmt.Errorf("recall: output is %d bytes; the limit is %d, store larger artifacts as objects and set a pointer", len(o.Content), maxOutputBytes)
+		return Output{}, invalidf("recall: output is %d bytes; the limit is %d, store larger artifacts as objects and set a pointer", len(o.Content), maxOutputBytes)
 	}
 	base := strings.TrimSpace(o.Ref)
 	o.At = time.Now().UTC()
@@ -670,7 +701,7 @@ func (a *Agent) storeOutputLocked(ctx context.Context, o Output, fresh bool) (Ou
 			o.Ref = fmt.Sprintf("%s-%d", base, i)
 		}
 		if !recordNamePattern.MatchString(o.Ref) {
-			return Output{}, fmt.Errorf("recall: output ref must be 1-128 letters, digits, '.', '_' or '-', got %q", o.Ref)
+			return Output{}, invalidf("recall: output ref must be 1-128 letters, digits, '.', '_' or '-', got %q", o.Ref)
 		}
 		body, err := json.Marshal(o)
 		if err != nil {
@@ -699,22 +730,23 @@ func (a *Agent) FetchOutput(ctx context.Context, ref string) (Output, error) {
 		return Output{}, err
 	}
 	if len(rows) == 0 {
-		return Output{}, fmt.Errorf("recall: agent %q has no output %q", a.id, ref)
+		return Output{}, &agentError{ErrNotFound, fmt.Sprintf("recall: agent %q has no output %q", a.id, ref)}
 	}
 	var o Output
 	return o, decodeBody(rows[0], &o)
 }
 
 // SetPointer records where a piece of the agent's work lives, replacing any
-// pointer of the same name.
-func (a *Agent) SetPointer(ctx context.Context, p Pointer) (Pointer, error) {
+// pointer of the same name. It does not move the position, but At applies.
+func (a *Agent) SetPointer(ctx context.Context, p Pointer, opts ...WriteOption) (Pointer, error) {
+	o := applyWriteOptions(opts)
 	p.Name = strings.TrimSpace(p.Name)
 	if !recordNamePattern.MatchString(p.Name) {
-		return Pointer{}, fmt.Errorf("recall: pointer name must be 1-128 letters, digits, '.', '_' or '-', got %q", p.Name)
+		return Pointer{}, invalidf("recall: pointer name must be 1-128 letters, digits, '.', '_' or '-', got %q", p.Name)
 	}
 	required, ok := pointerFields[p.Type]
 	if !ok {
-		return Pointer{}, fmt.Errorf("recall: pointer type must be one of git_ref, object, env, external, process, got %q", p.Type)
+		return Pointer{}, invalidf("recall: pointer type must be one of git_ref, object, env, external, process, got %q", p.Type)
 	}
 	fields := map[string]string{}
 	for k, v := range p.Fields {
@@ -727,7 +759,7 @@ func (a *Agent) SetPointer(ctx context.Context, p Pointer) (Pointer, error) {
 		present = present || fields[k] != ""
 	}
 	if !present {
-		return Pointer{}, fmt.Errorf("recall: a %s pointer needs one of: %s", p.Type, strings.Join(required, ", "))
+		return Pointer{}, invalidf("recall: a %s pointer needs one of: %s", p.Type, strings.Join(required, ", "))
 	}
 	p.Fields = fields
 	p.At = time.Now().UTC()
@@ -735,6 +767,9 @@ func (a *Agent) SetPointer(ctx context.Context, p Pointer) (Pointer, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if err := a.writable(ctx); err != nil {
+		return Pointer{}, err
+	}
+	if err := a.checkAtLocked(o.at); err != nil {
 		return Pointer{}, err
 	}
 	body, err := json.Marshal(p)
@@ -748,14 +783,21 @@ func (a *Agent) SetPointer(ctx context.Context, p Pointer) (Pointer, error) {
 }
 
 // RemovePointer withdraws a pointer. It is kept as a tombstone, so a resume
-// never sees it again.
-func (a *Agent) RemovePointer(ctx context.Context, name string) error {
+// never sees it again. It does not move the position, but At applies.
+func (a *Agent) RemovePointer(ctx context.Context, name string, opts ...WriteOption) error {
+	o := applyWriteOptions(opts)
+	name = strings.TrimSpace(name)
+	if !recordNamePattern.MatchString(name) {
+		return invalidf("recall: pointer name must be 1-128 letters, digits, '.', '_' or '-', got %q", name)
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if err := a.writable(ctx); err != nil {
 		return err
 	}
-	name = strings.TrimSpace(name)
+	if err := a.checkAtLocked(o.at); err != nil {
+		return err
+	}
 	return a.put(ctx, a.recordID("ptr", name), recPointer, "removed pointer "+name, []byte(`{}`),
 		map[string]any{"name": name, "removed": true})
 }

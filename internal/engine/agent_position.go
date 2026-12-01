@@ -61,13 +61,13 @@ func (p Position) String() string {
 func ParsePosition(s string) (Position, error) {
 	parts := strings.Split(strings.TrimSpace(s), ".")
 	if len(parts) != 3 {
-		return Position{}, fmt.Errorf("recall: a position is turns.actions.state, got %q", s)
+		return Position{}, invalidf("recall: a position is turns.actions.state, got %q", s)
 	}
 	var n [3]int64
 	for i, part := range parts {
 		v, err := strconv.ParseInt(part, 10, 64)
 		if err != nil || v < 0 {
-			return Position{}, fmt.Errorf("recall: a position is three non-negative numbers, got %q", s)
+			return Position{}, invalidf("recall: a position is three non-negative numbers, got %q", s)
 		}
 		n[i] = v
 	}
@@ -231,8 +231,8 @@ func (a *Agent) repeatedLocked() {
 }
 
 // noteMessageLocked remembers a turn's message id, so a repeat of it is found
-// without a read. Old ids are dropped once the set grows; a repeat that old
-// is caught by the position instead.
+// without a read. Old ids are dropped once the set grows, and msgFloor rises
+// past them, so a repeat that old is looked up in the records.
 func (a *Agent) noteMessageLocked(t Turn) {
 	if t.MessageID == "" {
 		return
@@ -247,6 +247,7 @@ func (a *Agent) noteMessageLocked(t Turn) {
 				delete(a.messages, id)
 			}
 		}
+		a.msgFloor = max(a.msgFloor, a.turnSeq-maxRecentTurns)
 	}
 }
 
@@ -268,12 +269,41 @@ func (a *Agent) noteCallLocked(act Action) {
 	}
 }
 
-// recordedTurnLocked returns the turn recorded under a message id, if this
-// Agent knows of one.
+// sameTextLocked reports whether text is what a record holds: kept is its
+// field, and ref the output that has the whole text when kept is only its
+// opening. The current threshold does not matter, only the recorded text.
+func (a *Agent) sameTextLocked(ctx context.Context, kept, ref, text string) (bool, error) {
+	if ref == "" {
+		return kept == text, nil
+	}
+	out, err := a.FetchOutput(ctx, ref)
+	if err != nil {
+		return false, err
+	}
+	return out.Content == text, nil
+}
+
+// recordedTurnLocked returns the turn recorded under a message id. The set of
+// recent ids answers, unless older turns are not in it; then a miss asks the
+// records.
 func (a *Agent) recordedTurnLocked(ctx context.Context, messageID string) (Turn, bool, error) {
-	seq, ok := a.messages[messageID]
-	if !ok || messageID == "" {
+	if messageID == "" {
 		return Turn{}, false, nil
+	}
+	seq, ok := a.messages[messageID]
+	if !ok {
+		if a.msgFloor == 0 {
+			return Turn{}, false, nil
+		}
+		rows, _, err := a.list(ctx, recTurn, map[string]any{"message_id": messageID}, 1)
+		if err != nil || len(rows) == 0 {
+			return Turn{}, false, err
+		}
+		var t Turn
+		if err := decodeBody(rows[0], &t); err != nil {
+			return Turn{}, false, err
+		}
+		return t, t.MessageID == messageID, nil
 	}
 	turns, err := a.turnsOnPage(ctx, (seq-1)/turnPage)
 	if err != nil {
@@ -345,7 +375,7 @@ func (a *Agent) Since(ctx context.Context, from Position, budget int) (SinceRepo
 		return SinceReport{}, fmt.Errorf("recall: context must not be nil")
 	}
 	if budget < 0 {
-		return SinceReport{}, fmt.Errorf("recall: token budget must not be negative")
+		return SinceReport{}, invalidf("recall: token budget must not be negative")
 	}
 	if budget == 0 {
 		budget = defaultTokenBudget

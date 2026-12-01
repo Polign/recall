@@ -620,6 +620,10 @@ var (
 	ErrAgentClosed      = engine.ErrAgentClosed
 	ErrLeaseNotHeld     = engine.ErrLeaseNotHeld
 	ErrPositionBehind   = engine.ErrPositionBehind
+	ErrInvalidArgument  = engine.ErrInvalidArgument
+	ErrNotFound         = engine.ErrNotFound
+	ErrActionEnded      = engine.ErrActionEnded
+	ErrIDConflict       = engine.ErrIDConflict
 	ErrPositionAhead    = engine.ErrPositionAhead
 	ErrRecordExists     = engine.ErrRecordExists
 )

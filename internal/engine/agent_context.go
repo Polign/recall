@@ -94,9 +94,16 @@ func (a *Agent) load(ctx context.Context, budget int) (ResumeContext, error) {
 	}
 
 	a.mu.Lock()
-	a.state = ws
-	a.turnSeq = latest
-	a.actSeq = latestAct
+	// A write may have landed while the records were read, so nothing moves
+	// back.
+	if ws.Version >= a.state.Version {
+		a.state = ws
+	}
+	if unread := latest - int64(len(turns)); unread > a.turnSeq {
+		a.msgFloor = max(a.msgFloor, unread) // turns neither read here nor noted before
+	}
+	a.turnSeq = max(a.turnSeq, latest)
+	a.actSeq = max(a.actSeq, latestAct)
 	for _, t := range turns {
 		a.noteMessageLocked(t)
 	}

@@ -124,31 +124,48 @@ var validEnds = map[ActionStatus]bool{ActionDone: true, ActionFailed: true, Acti
 // idempotent tool.
 //
 // With CallID, a call already begun is returned as it stands, whatever its
-// status, and nothing is written: a harness restored from an earlier snapshot
+// status, and nothing is written. If its tool, class or args are different it
+// is another call, and BeginAction fails with ErrIDConflict. So a harness restored from an earlier snapshot
 // sees "done" and skips the call, or sees "started" and settles it as after a
 // crash. With At, a begin from a position the records have moved past fails
 // with ErrPositionBehind, as does, on a CreateBackend, a seq already used.
 func (a *Agent) BeginAction(ctx context.Context, tool string, class ActionClass, args string, opts ...WriteOption) (Action, error) {
 	o := applyWriteOptions(opts)
 	if len(o.callID) > 256 {
-		return Action{}, fmt.Errorf("recall: action call id must be at most 256 bytes")
+		return Action{}, invalidf("recall: action call id must be at most 256 bytes")
 	}
 	tool = strings.TrimSpace(tool)
 	if tool == "" || len(tool) > maxToolName {
-		return Action{}, fmt.Errorf("recall: action needs a tool name of at most %d bytes", maxToolName)
+		return Action{}, invalidf("recall: action needs a tool name of at most %d bytes", maxToolName)
 	}
 	if !validClasses[class] {
-		return Action{}, fmt.Errorf(`recall: action class must be "pure", "idempotent" or "external", got %q`, class)
+		return Action{}, invalidf(`recall: action class must be "pure", "idempotent" or "external", got %q`, class)
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if err := a.writable(ctx); err != nil {
 		return Action{}, err
 	}
-	if rec, ok, err := a.recordedActionLocked(ctx, o.callID); err != nil || ok {
-		if ok && err == nil {
-			a.repeatedLocked()
+	// repeat answers with the action already begun under the id, if any.
+	repeat := func() (Action, bool, error) {
+		rec, ok, err := a.recordedActionLocked(ctx, o.callID)
+		if err != nil || !ok {
+			return Action{}, false, err
 		}
+		same := rec.Tool == tool && rec.Class == class
+		if same {
+			same, err = a.sameTextLocked(ctx, rec.Args, rec.ArgsRef, args)
+		}
+		if err != nil {
+			return Action{}, false, err
+		}
+		if !same {
+			return Action{}, false, &agentError{ErrIDConflict, fmt.Sprintf("recall: call id %q is already action %d (%s), with a different tool, class or arguments; do not take its result for this call", o.callID, rec.Seq, rec.Tool)}
+		}
+		a.repeatedLocked()
+		return rec, true, nil
+	}
+	if rec, ok, err := repeat(); err != nil || ok {
 		return rec, err
 	}
 	if err := a.checkAtLocked(o.at); err != nil {
@@ -167,9 +184,8 @@ func (a *Agent) BeginAction(ctx context.Context, tool string, class ActionClass,
 	if errors.Is(err, ErrRecordExists) {
 		err = a.behindLocked(ctx, err)
 		// The action there may be this one, from a begin whose answer was lost.
-		if rec, ok, rerr := a.recordedActionLocked(ctx, o.callID); rerr == nil && ok {
-			a.repeatedLocked()
-			return rec, nil
+		if rec, ok, rerr := repeat(); ok || errors.Is(rerr, ErrIDConflict) {
+			return rec, rerr
 		}
 	}
 	if err != nil {
@@ -186,7 +202,7 @@ func (a *Agent) BeginAction(ctx context.Context, tool string, class ActionClass,
 func (a *Agent) EndAction(ctx context.Context, seq int64, end ActionEnd, opts ...WriteOption) (Action, error) {
 	o := applyWriteOptions(opts)
 	if !validEnds[end.Status] {
-		return Action{}, fmt.Errorf(`recall: an action ends "done", "failed", "abandoned" or "unknown", got %q`, end.Status)
+		return Action{}, invalidf(`recall: an action ends "done", "failed", "abandoned" or "unknown", got %q`, end.Status)
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -202,7 +218,7 @@ func (a *Agent) EndAction(ctx context.Context, seq int64, end ActionEnd, opts ..
 			a.repeatedLocked()
 			return act, nil
 		}
-		return Action{}, fmt.Errorf("recall: action %d (%s) already ended %s", seq, act.Tool, act.Status)
+		return Action{}, &agentError{ErrActionEnded, fmt.Sprintf("recall: action %d (%s) already ended %s", seq, act.Tool, act.Status)}
 	}
 	if err := a.checkAtLocked(o.at); err != nil {
 		return Action{}, err
@@ -297,11 +313,8 @@ func (a *Agent) Reconcile(ctx context.Context, resolve Resolver) (ReconcileRepor
 				continue
 			}
 		}
-		closed, err := a.EndAction(ctx, act.Seq, end)
+		closed, err := a.settle(ctx, act, end)
 		if err != nil {
-			return rep, err
-		}
-		if err := a.recordSettled(ctx, closed); err != nil {
 			return rep, err
 		}
 		if closed.Status.open() {
@@ -320,16 +333,28 @@ func (a *Agent) Reconcile(ctx context.Context, resolve Resolver) (ReconcileRepor
 	return rep, nil
 }
 
-// recordSettled writes a done or failed outcome reached after a crash as a
-// tool turn, so the model reads what happened in its history. Without it the
-// action is closed but its result is nowhere the model looks, and an agent
-// that sees its own call with no result makes the call again.
-func (a *Agent) recordSettled(ctx context.Context, act Action) error {
-	if act.Status != ActionDone && act.Status != ActionFailed {
-		return nil
+// settle closes an action left open by a crash. A done or failed outcome is
+// first written as a tool turn, so the model reads what happened in its
+// history: an agent that sees its own call with no result makes the call
+// again. The turn comes before the end so that a crash between the two leaves
+// the action open, to be settled again, and never closed with its result
+// nowhere the model looks. Its message id covers the outcome, so settling the
+// same way again adds no second turn.
+func (a *Agent) settle(ctx context.Context, act Action, end ActionEnd) (Action, error) {
+	if end.Status == ActionDone || end.Status == ActionFailed {
+		said := act
+		said.Status, said.Result, said.Error = end.Status, end.Result, end.Error
+		if r := strings.TrimSpace(end.Resolution); r != "" {
+			said.Resolution = r
+		}
+		text := settledText(said)
+		sum := sha256.Sum256([]byte(text))
+		id := fmt.Sprintf("recall:settled:%d:%s", act.Seq, hex.EncodeToString(sum[:8]))
+		if _, err := a.RecordTurn(ctx, Turn{Role: "tool", Name: act.Tool, Content: text, Brief: settledBrief(said), MessageID: id}); err != nil {
+			return Action{}, err
+		}
 	}
-	_, err := a.RecordTurn(ctx, Turn{Role: "tool", Name: act.Tool, Content: settledText(act), Brief: settledBrief(act)})
-	return err
+	return a.EndAction(ctx, act.Seq, end)
 }
 
 func settledText(act Action) string {
@@ -408,7 +433,7 @@ func (a *Agent) action(ctx context.Context, seq int64) (Action, error) {
 		return Action{}, err
 	}
 	if len(rows) == 0 {
-		return Action{}, fmt.Errorf("recall: agent %q has no action %d", a.id, seq)
+		return Action{}, &agentError{ErrNotFound, fmt.Sprintf("recall: agent %q has no action %d", a.id, seq)}
 	}
 	var act Action
 	return act, decodeBody(rows[0], &act)

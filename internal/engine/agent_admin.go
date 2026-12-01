@@ -132,7 +132,7 @@ func (c *Client) Agents(ctx context.Context, collection string) (AgentList, erro
 // catches up.
 func (a *Agent) Settle(ctx context.Context, seq int64, end ActionEnd) (Action, error) {
 	if end.Status == ActionUnknown || !validEnds[end.Status] {
-		return Action{}, fmt.Errorf(`recall: an action is settled "done", "failed" or "abandoned", got %q`, end.Status)
+		return Action{}, invalidf(`recall: an action is settled "done", "failed" or "abandoned", got %q`, end.Status)
 	}
 	a.mu.Lock()
 	err := a.writable(ctx)
@@ -145,14 +145,7 @@ func (a *Agent) Settle(ctx context.Context, seq int64, end ActionEnd) (Action, e
 		return Action{}, err
 	}
 	if !act.Status.open() {
-		return Action{}, fmt.Errorf("recall: action %d (%s) already ended %s", seq, act.Tool, act.Status)
+		return Action{}, &agentError{ErrActionEnded, fmt.Sprintf("recall: action %d (%s) already ended %s", seq, act.Tool, act.Status)}
 	}
-	closed, err := a.EndAction(ctx, seq, end)
-	if err != nil {
-		return Action{}, err
-	}
-	if err := a.recordSettled(ctx, closed); err != nil {
-		return Action{}, err
-	}
-	return closed, nil
+	return a.settle(ctx, act, end)
 }

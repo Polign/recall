@@ -15,6 +15,14 @@ import (
 type creatingBackend struct {
 	*fencingBackend
 	creates int
+	failEnd bool // refuse the write that ends an action
+}
+
+func (b *creatingBackend) PutFenced(ctx context.Context, c, id string, v []float32, md map[string]any, f Fence) error {
+	if b.failEnd && strings.Contains(id, ":act:") {
+		return errors.New("crashed before the end was written")
+	}
+	return b.fencingBackend.PutFenced(ctx, c, id, v, md, f)
 }
 
 func newCreatingBackend() *creatingBackend {
@@ -49,7 +57,7 @@ func restore(a *Agent) *Agent {
 	defer a.mu.Unlock()
 	r := &Agent{c: a.c, id: a.id, collection: a.collection, threshold: a.threshold, resumed: a.resumed, req: a.req,
 		state: cloneWorkingState(a.state), turnSeq: a.turnSeq, actSeq: a.actSeq, outSeq: a.outSeq,
-		messages: maps.Clone(a.messages), calls: maps.Clone(a.calls)}
+		messages: maps.Clone(a.messages), msgFloor: a.msgFloor, calls: maps.Clone(a.calls)}
 	if l := a.lease; l != nil {
 		l.mu.Lock()
 		r.lease = &agentLease{lb: l.lb, collection: l.collection, name: l.name, holder: l.holder, ttl: l.ttl, ep: l.ep, granted: l.granted, grantedWall: l.grantedWall}
@@ -211,7 +219,7 @@ func TestRepeatedMessageIDReturnsTheRecordedTurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	again, err := a.RecordTurn(ctx, Turn{Role: "user", Content: "hello, retried", MessageID: "m-1"})
+	again, err := a.RecordTurn(ctx, Turn{Role: "user", Content: "hello", MessageID: "m-1"})
 	if err != nil || again.Seq != first.Seq || again.Content != "hello" {
 		t.Fatalf("repeat = %+v, %v; want turn %d as recorded", again, err, first.Seq)
 	}
