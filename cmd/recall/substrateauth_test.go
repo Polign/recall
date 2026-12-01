@@ -185,6 +185,12 @@ func TestSubstrateAuthRejects(t *testing.T) {
 		return c
 	}
 	good := signJWT(t, ec, "ES256", "ec-1", actorToken(f.srv.URL, now))
+	// One character of the signature changed. A fixed replacement would
+	// leave the token as it was whenever the signature already had it there.
+	swap := "A"
+	if good[len(good)-70] == 'A' {
+		swap = "B"
+	}
 
 	for _, tc := range []struct {
 		name, token string
@@ -194,7 +200,7 @@ func TestSubstrateAuthRejects(t *testing.T) {
 		{"unknown kid", signJWT(t, ec, "ES256", "ec-9", actorToken(f.srv.URL, now))},
 		{"algorithm does not match the key", signJWT(t, rs, "RS256", "ec-1", actorToken(f.srv.URL, now))},
 		{"alg none", b64([]byte(`{"alg":"none","kid":"ec-1"}`)) + "." + good[len(b64([]byte(`{"typ":"JWT","alg":"ES256","kid":"ec-1"}`)))+1:]},
-		{"tampered signature", good[:len(good)-70] + "A" + good[len(good)-69:]},
+		{"tampered signature", good[:len(good)-70] + swap + good[len(good)-69:]},
 		{"another issuer", signJWT(t, ec, "ES256", "ec-1", with(func(c map[string]any) { c["iss"] = "https://idp.elsewhere.svc" }))},
 		{"another audience", signJWT(t, ec, "ES256", "ec-1", with(func(c map[string]any) { c["aud"] = []string{"https://api.example.com"} }))},
 		{"expired", signJWT(t, ec, "ES256", "ec-1", with(func(c map[string]any) { c["exp"] = now.Add(-time.Second).Unix() }))},
