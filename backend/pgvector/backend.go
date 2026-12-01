@@ -33,6 +33,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Polign/recall"
@@ -81,13 +82,14 @@ type collectionInfo struct {
 }
 
 var (
-	_ recall.Backend           = (*Backend)(nil)
-	_ recall.GetBackend        = (*Backend)(nil)
-	_ recall.TextSearchBackend = (*Backend)(nil)
-	_ recall.WatermarkBackend  = (*Backend)(nil)
-	_ recall.LeaseBackend      = (*Backend)(nil)
-	_ recall.FencedBackend     = (*Backend)(nil)
-	_ recall.CreateBackend     = (*Backend)(nil)
+	_ recall.Backend             = (*Backend)(nil)
+	_ recall.GetBackend          = (*Backend)(nil)
+	_ recall.TextSearchBackend   = (*Backend)(nil)
+	_ recall.WatermarkBackend    = (*Backend)(nil)
+	_ recall.LeaseBackend        = (*Backend)(nil)
+	_ recall.FencedBackend       = (*Backend)(nil)
+	_ recall.CreateBackend       = (*Backend)(nil)
+	_ recall.AvailabilityBackend = (*Backend)(nil)
 )
 
 // Importing this package registers it as the "pgvector" backend. The binary
@@ -142,6 +144,24 @@ func New(cfg Config) (*Backend, error) {
 		}
 	}
 	return &Backend{pool: pool, owned: owned, schema: schema, tsCfg: tsCfg, collections: map[string]collectionInfo{}}, nil
+}
+
+// Unavailable reports an error from a server that could not answer: no
+// connection, a shutdown or failover, no resources left, or a transaction it
+// asks to have run again. A refused login or a bad statement is an answer.
+func (b *Backend) Unavailable(err error) bool {
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) {
+		switch pe.Code {
+		case "25006", // read-only: a replica, as during a failover
+			"40001", "40P01", "55P03", "57014", // serialization, deadlock, lock, statement timeout
+			"57P01", "57P02", "57P03", "57P05": // shutting down, crashed, starting up, idle session ended
+			return true
+		}
+		return strings.HasPrefix(pe.Code, "08") || strings.HasPrefix(pe.Code, "53")
+	}
+	var ce *pgconn.ConnectError
+	return errors.As(err, &ce) || errors.Is(err, pgconn.ErrConnClosed) || pgconn.Timeout(err) || pgconn.SafeToRetry(err)
 }
 
 // Close releases the pool the backend opened. It does nothing for a pool

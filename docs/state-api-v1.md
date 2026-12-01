@@ -162,4 +162,7 @@ Over HTTP these are the status and `error.code`. Over MCP a failed call's `struc
 | position_ahead | 409 | The `at` the write carried is ahead of the records: the backend lost writes. Nothing was written. |
 | namespace_mismatch | 403 | The request names a namespace, agent or session the credential does not carry. |
 | invalid_argument | 400 | Unknown or missing field, wrong type, a value the field does not take, bad instant, a write without the epoch, or an Agent Substrate actor's write without `at`. |
-| tool_error | 400 | The operation refused the request for a reason in its message. |
+| backend_unavailable | 503 | The database or the embedding service could not answer: it is down, failing over, overloaded or out of time. Try again, with a growing delay. Any route that checks a stored key can answer this too. |
+| internal | 500 | Another failure, such as a record that cannot be read or a database that refuses Recall's login. Trying again does not help by itself. |
+
+**A 503 does not say that a write failed.** The database may have made it and lost the answer, and the same goes for a 500, a timeout or a dropped connection. Repeat the same call with the same `at` and the same `message_id` or `call_id`; `end_action` needs only the same outcome. If the write was made, the answer is what it recorded, and the next write carries on from there. A write with no id of its own (a turn or action without one, `update_working_state`, `agent_milestone`) answers `position_behind` when the first try was made: call `agent_since` to see it. Repeating `set_pointer`, `remove_pointer` or `store_output` with a `ref` leaves the same result, and `store_output` without one may store a second copy. An external action's tool still runs only after `begin_action` succeeds.

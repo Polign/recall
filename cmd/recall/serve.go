@@ -283,6 +283,15 @@ func (f *frontDoor) authenticated(next func(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		p, err := f.auth.Authenticate(r.Context(), credential)
+		if err != nil && !errors.Is(err, errUnauthenticated) {
+			// The key could not be checked, which says nothing about the key.
+			// A 401 here would make a caller drop a good one, and stop renewing
+			// its agents.
+			log.Printf("serve: check a key: %v", err)
+			status, code := dependencyError(err)
+			writeError(w, status, code, "the key could not be checked; try again")
+			return
+		}
 		if err != nil {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="recall"`)
 			writeError(w, http.StatusUnauthorized, "unauthenticated", "the key is not known or no longer valid")
@@ -551,7 +560,24 @@ func stateError(err error) (int, string) {
 	case strings.HasPrefix(err.Error(), "arguments:"):
 		return http.StatusBadRequest, "invalid_argument"
 	}
-	return http.StatusBadRequest, "tool_error"
+	return dependencyError(err)
+}
+
+// unavailableError marks an error as an outage of something Recall depends
+// on. What it wraps can still be recognized, and a more specific code wins.
+type unavailableError struct{ err error }
+
+func (e *unavailableError) Error() string { return e.err.Error() }
+func (e *unavailableError) Unwrap() error { return e.err }
+
+// dependencyError is the status and code of an error that is not the
+// caller's: an outage, which may pass, or a fault, which will not by itself.
+func dependencyError(err error) (int, string) {
+	var down *unavailableError
+	if errors.As(err, &down) {
+		return http.StatusServiceUnavailable, "backend_unavailable"
+	}
+	return http.StatusInternalServerError, "internal"
 }
 
 func sortedKeys(m map[string]string) []string {
@@ -709,7 +735,7 @@ func (f *frontDoor) handleKeys(w http.ResponseWriter, r *http.Request, p princip
 			return
 		}
 		if err != nil {
-			writeError(w, http.StatusBadRequest, "invalid_argument", err.Error())
+			writeKeyError(w, err, http.StatusBadRequest, "invalid_argument")
 			return
 		}
 		writeJSON(w, http.StatusOK, keyView(rec))
@@ -744,7 +770,7 @@ func (f *frontDoor) handleKeys(w http.ResponseWriter, r *http.Request, p princip
 		}
 		token, rec, err := f.keys.create(r.Context(), req.Namespace, req.Agent, req.Session, req.Note, req.Admin, ttl)
 		if err != nil {
-			writeError(w, http.StatusBadRequest, "invalid_argument", err.Error())
+			writeKeyError(w, err, http.StatusBadRequest, "invalid_argument")
 			return
 		}
 		view := keyView(rec)
@@ -753,7 +779,7 @@ func (f *frontDoor) handleKeys(w http.ResponseWriter, r *http.Request, p princip
 	case rest == "" && r.Method == http.MethodGet:
 		recs, err := f.keys.list(r.Context())
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, "internal", err.Error())
+			writeKeyError(w, err, http.StatusInternalServerError, "internal")
 			return
 		}
 		views := make([]map[string]any, 0, len(recs))
@@ -763,13 +789,24 @@ func (f *frontDoor) handleKeys(w http.ResponseWriter, r *http.Request, p princip
 		writeJSON(w, http.StatusOK, map[string]any{"keys": views})
 	case rest != "" && r.Method == http.MethodDelete:
 		if err := f.keys.revoke(r.Context(), rest); err != nil {
-			writeError(w, http.StatusNotFound, "not_found", err.Error())
+			writeKeyError(w, err, http.StatusNotFound, "not_found")
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "POST or GET /v1/keys, DELETE /v1/keys/<id>, POST /v1/keys/renew")
 	}
+}
+
+// writeKeyError answers a failed key operation with the given status and
+// code, unless the key store is what failed: a database that is down must not
+// make a key look missing.
+func writeKeyError(w http.ResponseWriter, err error, status int, code string) {
+	var store *keyStoreError
+	if errors.As(err, &store) {
+		status, code = dependencyError(err)
+	}
+	writeError(w, status, code, err.Error())
 }
 
 func mustReadAll(r io.Reader) json.RawMessage {

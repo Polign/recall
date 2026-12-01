@@ -288,7 +288,7 @@ func (e *Embedder) Embed(ctx context.Context, text string) ([]float32, error) {
 		if resp.StatusCode == http.StatusNotFound && e.cfg.Provider == "ollama" {
 			msg += " (run: ollama pull " + e.cfg.Model + ")"
 		}
-		return nil, fmt.Errorf("embedder: %s: %s: %s", e.cfg.Spec(), resp.Status, msg)
+		return nil, &embedStatusError{code: resp.StatusCode, msg: fmt.Sprintf("embedder: %s: %s: %s", e.cfg.Spec(), resp.Status, msg)}
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return nil, fmt.Errorf("embedder: %s: malformed reply: %w", e.cfg.Spec(), err)
@@ -301,4 +301,17 @@ func (e *Embedder) Embed(ctx context.Context, text string) ([]float32, error) {
 		return nil, fmt.Errorf("embedder: %s returned %d dimensions, expected %d", e.cfg.Spec(), len(v), d)
 	}
 	return v, nil
+}
+
+// embedStatusError is an embedding service's refusal.
+type embedStatusError struct {
+	code int
+	msg  string
+}
+
+func (e *embedStatusError) Error() string { return e.msg }
+
+// Unavailable reports a service that could not answer; see recall.Unavailable.
+func (e *embedStatusError) Unavailable() bool {
+	return e.code == http.StatusRequestTimeout || e.code == http.StatusTooManyRequests || e.code >= 500 && e.code != http.StatusNotImplemented
 }

@@ -28,6 +28,7 @@ class StubServer(ThreadingHTTPServer):
         self.idle_seconds = 0
         self.renewed = []
         self.renew_error = None
+        self.down = False
         self.at_tools = ()
         self.state_calls = []
 
@@ -66,6 +67,8 @@ class StubHandler(BaseHTTPRequestHandler):
                 key = f"rcl_k{self.server.exchanges}_s"
                 self.server.valid.add(key)
             return self._send(201, {"key": key, "ttl": "15m0s", "expires_at": "2026-10-12T10:15:00Z", "namespace": "agents:sandbox-1"})
+        if self.server.down:
+            return self._send(503, {"error": {"code": "backend_unavailable", "message": "the key could not be checked; try again"}})
         if not self._authorized():
             return self._send(401, {"error": {"code": "unauthenticated", "message": "the key is not known or no longer valid"}})
         if self.path == "/v1/keys/renew":
@@ -194,6 +197,22 @@ class HTTPTransportTests(unittest.TestCase):
                     client.close()
                 self.renews_stop(server)
                 client.close()
+
+    def test_an_outage_has_its_own_code_and_does_not_stop_renewing(self):
+        server = self.start()
+        server.idle_seconds = 0.3
+        with Client(url=server.url, api_key="rcl_static_s", agent=True) as client:
+            agent = client.resume("a1")
+            self.wait_until(lambda: len(server.renewed) >= 1)
+            server.down = True
+            with self.assertRaises(RecallError) as caught:
+                agent.renew()
+            self.assertEqual(caught.exception.code, "backend_unavailable")
+            time.sleep(0.4)  # background renewals fail too
+            server.down = False
+            n = len(server.renewed)
+            self.wait_until(lambda: len(server.renewed) > n)
+            agent.release()
 
     def test_a_server_that_gives_no_idle_time_is_not_renewed(self):
         server = self.start()

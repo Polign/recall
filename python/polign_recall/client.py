@@ -24,7 +24,13 @@ _MISSING = object()
 
 
 class RecallError(Exception):
-    """A tool or transport failure. Writes are never retried automatically."""
+    """A tool or transport failure. Writes are never retried automatically.
+
+    `code` says what failed. "backend_unavailable" (recall 0.28 and later)
+    means the database or the embedding service could not answer, so the call
+    may work later. A write that failed this way, or with "transport_error" or
+    "timeout", may still have been made: repeat it with the same message_id or
+    call_id, which returns what was recorded."""
 
     def __init__(self, message: str, *, code: str = "tool_error", partial: Any = None):
         super().__init__(message)
@@ -752,6 +758,9 @@ class _HTTPSession:
         if isinstance(data, dict) and isinstance(data.get("error"), dict):
             message = data["error"].get("message", what)
         code = {401: "unauthenticated", 403: "forbidden", 404: "not_found"}.get(status, "transport_error")
+        if status == 503 and isinstance(data, dict) and isinstance(data.get("error"), dict):
+            # From recall, which says what is down, and not a proxy before it.
+            code = str(data["error"].get("code") or code)
         return RecallError(f"{message} (HTTP {status})", code=code)
 
     def _exchange(self) -> str:

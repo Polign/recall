@@ -509,7 +509,7 @@ func (a *Agent) EditWorkingState(ctx context.Context, edit func(WorkingState) (W
 		moved, cerr := a.catchUpLocked(ctx)
 		switch {
 		case cerr != nil:
-			return WorkingState{}, fmt.Errorf("%w; rereading the records failed: %v", err, cerr)
+			return WorkingState{}, fmt.Errorf("%w; rereading the records failed: %w", err, cerr)
 		case moved:
 			return WorkingState{}, &PositionError{At: at, Position: a.positionLocked()}
 		}
@@ -611,6 +611,9 @@ func (a *Agent) RecordTurn(ctx context.Context, t Turn, opts ...WriteOption) (Tu
 		}
 		if !same {
 			return Turn{}, false, &agentError{ErrIDConflict, fmt.Sprintf("recall: message id %q is already turn %d, with a different role, name or content", messageID, rec.Seq)}
+		}
+		if err := a.reachLocked(ctx, rec.Seq > a.turnSeq); err != nil {
+			return Turn{}, false, err
 		}
 		a.repeatedLocked()
 		return rec, true, nil
@@ -809,7 +812,7 @@ func (a *Agent) Pointers(ctx context.Context) ([]Pointer, error) {
 		return nil, err
 	}
 	if total > maxPointers {
-		return nil, fmt.Errorf("recall: agent %q has %d pointers; the limit is %d", a.id, total, maxPointers)
+		return nil, invalidf("recall: agent %q has %d pointers; the limit is %d", a.id, total, maxPointers)
 	}
 	var out []Pointer
 	for _, r := range rows {

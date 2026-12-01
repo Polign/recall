@@ -222,3 +222,37 @@ func TestAgentErrorsCanBeToldApart(t *testing.T) {
 		}
 	}
 }
+
+// A write can be made though the backend reports that it failed. Its repeat
+// finds it, and the next write is accepted from there.
+func TestRepeatAfterALostAnswerMovesThePosition(t *testing.T) {
+	ctx := t.Context()
+	for _, long := range []bool{false, true} { // long: message ids are looked up in the records
+		b := newCreatingBackend()
+		a := resumeAgent(t, b, "worker")
+		if long {
+			a.msgFloor = 1
+		}
+		turn := Turn{Role: "user", Content: "hi", MessageID: "m1"}
+		b.loseAnswer = true
+		if _, err := a.RecordTurn(ctx, turn); err == nil {
+			t.Fatal("the lost answer was not reported")
+		}
+		b.loseAnswer = false
+		if got, err := a.RecordTurn(ctx, turn, At(Position{})); err != nil || got.Seq != 1 {
+			t.Fatalf("turn again = %+v, %v", got, err)
+		}
+		b.loseAnswer = true
+		if _, err := a.BeginAction(ctx, "send", ActionExternal, "", CallID("c1"), At(Position{Turns: 1})); err == nil {
+			t.Fatal("the lost answer was not reported")
+		}
+		b.loseAnswer = false
+		act, err := a.BeginAction(ctx, "send", ActionExternal, "", CallID("c1"), At(Position{Turns: 1}))
+		if err != nil || act.Seq != 1 {
+			t.Fatalf("begin again = %+v, %v", act, err)
+		}
+		if _, err := a.EndAction(ctx, 1, ActionEnd{Status: ActionDone}, At(Position{Turns: 1, Actions: 1})); err != nil {
+			t.Fatalf("the next write (long %v) = %v", long, err)
+		}
+	}
+}

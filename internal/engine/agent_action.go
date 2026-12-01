@@ -162,6 +162,9 @@ func (a *Agent) BeginAction(ctx context.Context, tool string, class ActionClass,
 		if !same {
 			return Action{}, false, &agentError{ErrIDConflict, fmt.Sprintf("recall: call id %q is already action %d (%s), with a different tool, class or arguments; do not take its result for this call", o.callID, rec.Seq, rec.Tool)}
 		}
+		if err := a.reachLocked(ctx, rec.Seq > a.actSeq); err != nil {
+			return Action{}, false, err
+		}
 		a.repeatedLocked()
 		return rec, true, nil
 	}

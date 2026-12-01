@@ -213,12 +213,24 @@ func (a *Agent) catchUpLocked(ctx context.Context) (bool, error) {
 	return a.positionLocked() != before, nil
 }
 
+// reachLocked catches the Agent up when a repeat found a record newer than it
+// knows of (ahead): a write that was made though its answer was lost.
+// Otherwise the caller, who now counts that record, would be ahead of the
+// Agent, and its next write refused as if the backend had lost records.
+func (a *Agent) reachLocked(ctx context.Context, ahead bool) error {
+	if !ahead {
+		return nil
+	}
+	_, err := a.catchUpLocked(ctx)
+	return err
+}
+
 // behindLocked handles a create-only write the backend refused: it catches
 // the Agent up and returns the PositionError for the caller.
 func (a *Agent) behindLocked(ctx context.Context, cause error) error {
 	at := a.positionLocked()
 	if _, err := a.catchUpLocked(ctx); err != nil {
-		return fmt.Errorf("%w; rereading the records failed: %v", cause, err)
+		return fmt.Errorf("%w; rereading the records failed: %w", cause, err)
 	}
 	return &PositionError{At: at, Position: a.positionLocked()}
 }

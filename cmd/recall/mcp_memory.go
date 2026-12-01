@@ -216,6 +216,9 @@ func (s *mcpServer) runMemoryTool(ctx context.Context, name string, args json.Ra
 	}
 	if s.agents != nil && agentTools[name] {
 		out, err := s.runAgentTool(ctx, name, args)
+		if recall.Unavailable(s.memory.backend, err) {
+			err = &unavailableError{err}
+		}
 		return out, true, err
 	}
 	switch name {

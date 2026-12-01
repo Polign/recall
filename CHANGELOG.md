@@ -59,6 +59,11 @@ clients cannot read the new lists.
   another outcome is `409 action_conflict`. All were `tool_error`. Over MCP,
   a State API error now starts with its code, and `structuredContent` has the
   code and positions. Read the code, not the message.
+- When the database or the embedding service cannot answer, the State API
+  answers `503 backend_unavailable`, and `500 internal` for other failures.
+  Both were `400 tool_error`, which the State API no longer uses. A 503 does
+  not say that a write failed: repeat it with the same ids (State API,
+  section 8).
 - The agent tools refuse unknown arguments, as documented, and calls without
   a required one. A misspelled `message_id` used to be dropped.
 - Go: `StoreOutput`, `SetPointer` and `RemovePointer` take write options.
@@ -74,6 +79,9 @@ A setup saved by any earlier release is still read, and
 
 ### Added
 
+- Go: `recall.Unavailable` says whether an error is an outage, and a backend
+  can add what its driver knows with the optional `AvailabilityBackend`. The
+  polign, pgvector and MongoDB backends do.
 - Go: `Agent.Renew`, `Agent.EditWorkingState`, `At` on pointers and outputs,
   and `ErrIDConflict`, `ErrActionEnded`, `ErrNotFound` and
   `ErrInvalidArgument`.
@@ -85,6 +93,13 @@ A setup saved by any earlier release is still read, and
   Python client does. It was refused with `not_resumed` or `lease_lost`.
 - Resuming in place no longer settles the actions the caller is running. A
   read-only one was abandoned, and its `end_action` then failed.
+- `recall serve` answers `503 backend_unavailable` when a stored key cannot be
+  checked because the database is down. It answered 401, as for a bad key, so
+  callers dropped good keys. Creating, renewing, listing and revoking keys
+  say so too; revoking answered 404, as if there were no such key.
+- Repeating a write that was made though its answer was lost moves the agent
+  past it. The next write was refused with `position_ahead`, "the backend
+  lost writes", when none were.
 - Working state updates made at the same time no longer lose each other's
   fields.
 - A repeated `message_id` is recognized however old it is, and after a

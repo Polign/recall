@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"go.mongodb.org/mongo-driver/v2/mongo"
+
 	"github.com/Polign/recall"
 	"github.com/Polign/recall/backendtest"
 )
@@ -97,5 +99,33 @@ func TestATakeoverCannotSlipBetweenCheckAndWrite(t *testing.T) {
 	}
 	if !txn && !slipped {
 		t.Fatalf("standalone: expected the unprotected window to show (write err %v, takeover first %v)", werr, tookFirst.Load())
+	}
+}
+
+func TestUnavailable(t *testing.T) {
+	b, err := New(Config{URL: "mongodb://127.0.0.1:1/recall?serverSelectionTimeoutMS=300&connectTimeoutMS=300"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	if _, _, err := b.List(t.Context(), "c", nil, 1); err == nil || !recall.Unavailable(b, err) {
+		t.Errorf("no server = %v, want unavailable", err)
+	}
+	for _, tc := range []struct {
+		err  mongo.CommandError
+		want bool
+	}{
+		{mongo.CommandError{Code: 10107}, true},
+		{mongo.CommandError{Code: 91}, true},
+		{mongo.CommandError{Code: 189}, true},
+		{mongo.CommandError{Code: 112, Labels: []string{"TransientTransactionError"}}, true},
+		{mongo.CommandError{Code: 50}, true}, // out of time
+		{mongo.CommandError{Code: 18}, false},
+		{mongo.CommandError{Code: 13}, false},
+		{mongo.CommandError{Code: 9}, false},
+	} {
+		if err := fmt.Errorf("mongodb: put: %w", tc.err); recall.Unavailable(b, err) != tc.want {
+			t.Errorf("code %d %v unavailable = %v, want %v", tc.err.Code, tc.err.Labels, !tc.want, tc.want)
+		}
 	}
 }

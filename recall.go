@@ -607,6 +607,16 @@ const (
 	ActionUnknown   = engine.ActionUnknown
 )
 
+// AvailabilityBackend optionally says which errors mean the database could
+// not answer.
+type AvailabilityBackend = engine.AvailabilityBackend
+
+// Unavailable reports whether err means the database or the embedding service
+// could not answer, so the same call may succeed later. A write that failed
+// this way may still have been made: repeat it with the same message id or
+// call id.
+func Unavailable(b Backend, err error) bool { return engine.Unavailable(b, err) }
+
 // LeaseGrant is one held lease epoch; the epoch is the fencing token.
 type LeaseGrant = engine.LeaseGrant
 

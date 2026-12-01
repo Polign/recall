@@ -57,17 +57,29 @@ func (r *remoteEmbedder) Embed(ctx context.Context, text string) ([]float32, err
 		Values []float32 `json:"values"`
 		Error  string    `json:"error"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return nil, fmt.Errorf("embedder: decode status %d: %w", resp.StatusCode, err)
-	}
+	err = json.NewDecoder(resp.Body).Decode(&out)
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("embedder: status %d: %s", resp.StatusCode, out.Error)
+		// The status decides, whatever the body is: a proxy's is not JSON.
+		failed := fmt.Errorf("embedder: status %d: %s", resp.StatusCode, out.Error)
+		if c := resp.StatusCode; c == http.StatusRequestTimeout || c == http.StatusTooManyRequests || c >= 500 && c != http.StatusNotImplemented {
+			return nil, embedderDown{failed}
+		}
+		return nil, failed
+	}
+	if err != nil {
+		return nil, fmt.Errorf("embedder: decode status %d: %w", resp.StatusCode, err)
 	}
 	if r.dim > 0 && len(out.Values) != r.dim {
 		return nil, fmt.Errorf("embedder returned dimension %d, collection requires %d", len(out.Values), r.dim)
 	}
 	return out.Values, nil
 }
+
+// embedderDown is an embedding service that could not answer; see
+// recall.Unavailable.
+type embedderDown struct{ error }
+
+func (embedderDown) Unavailable() bool { return true }
 
 // memoryDB adapts the CLI's api to recall.VectorDB.
 //

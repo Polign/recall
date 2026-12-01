@@ -89,13 +89,14 @@ type collectionInfo struct {
 }
 
 var (
-	_ recall.Backend           = (*Backend)(nil)
-	_ recall.GetBackend        = (*Backend)(nil)
-	_ recall.TextSearchBackend = (*Backend)(nil)
-	_ recall.WatermarkBackend  = (*Backend)(nil)
-	_ recall.LeaseBackend      = (*Backend)(nil)
-	_ recall.FencedBackend     = (*Backend)(nil)
-	_ recall.CreateBackend     = (*Backend)(nil)
+	_ recall.Backend             = (*Backend)(nil)
+	_ recall.GetBackend          = (*Backend)(nil)
+	_ recall.TextSearchBackend   = (*Backend)(nil)
+	_ recall.WatermarkBackend    = (*Backend)(nil)
+	_ recall.LeaseBackend        = (*Backend)(nil)
+	_ recall.FencedBackend       = (*Backend)(nil)
+	_ recall.CreateBackend       = (*Backend)(nil)
+	_ recall.AvailabilityBackend = (*Backend)(nil)
 )
 
 // Importing this package registers it as the "mongodb" backend. The binary
@@ -155,6 +156,36 @@ func New(cfg Config) (*Backend, error) {
 		return nil, fmt.Errorf("mongodb: database must be 1-63 letters, digits, '_' or '-', not %q", database)
 	}
 	return &Backend{client: client, owned: owned, db: client.Database(database), collections: map[string]collectionInfo{}}, nil
+}
+
+// Unavailable reports an error from a deployment that could not answer: no
+// server to talk to, a timeout, an election or a shutdown, or a transaction it
+// asks to have run again. A refused login or a bad command is an answer.
+func (b *Backend) Unavailable(err error) bool {
+	if mongo.IsNetworkError(err) || mongo.IsTimeout(err) {
+		return true
+	}
+	var le mongo.LabeledError
+	if errors.As(err, &le) {
+		for _, label := range []string{"RetryableWriteError", "TransientTransactionError", "UnknownTransactionCommitResult"} {
+			if le.HasErrorLabel(label) {
+				return true
+			}
+		}
+	}
+	var se mongo.ServerError
+	if errors.As(err, &se) {
+		for _, code := range []int{
+			6, 7, 89, 9001, // host unreachable, host not found, network timeout, socket
+			91, 11600, 11602, // shutting down, interrupted by it or by an election
+			189, 10107, 13435, 13436, // the primary stepped down, not primary, recovering
+		} {
+			if se.HasErrorCode(code) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Close disconnects a client the backend opened. It does nothing for a

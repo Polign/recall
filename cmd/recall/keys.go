@@ -265,7 +265,7 @@ func (k *keyStore) adopt(ctx context.Context, token, ns, note string, admin bool
 
 func (k *keyStore) put(ctx context.Context, rec keyRecord) error {
 	if err := k.backend.Put(ctx, k.collection, "key:"+rec.ID, keyVector, rec.metadata()); err != nil {
-		return fmt.Errorf("key store: %w", err)
+		return k.failed(err)
 	}
 	k.forget(rec.ID)
 	return nil
@@ -280,7 +280,7 @@ func (k *keyStore) revoke(ctx context.Context, id string) error {
 	}
 	md := map[string]any{"kind": "revoked", "key_id": id, "revoked_at": k.now().UTC().Format(time.RFC3339Nano)}
 	if err := k.backend.Put(ctx, k.collection, "revoked:"+id, keyVector, md); err != nil {
-		return fmt.Errorf("key store: %w", err)
+		return k.failed(err)
 	}
 	k.forget(id)
 	return nil
@@ -312,6 +312,21 @@ func (k *keyStore) renew(ctx context.Context, id string) (keyRecord, error) {
 	return rec, nil
 }
 
+// keyStoreError is a failure to read or write the key records. It says
+// nothing about any key.
+type keyStoreError struct{ err error }
+
+func (e *keyStoreError) Error() string { return "key store: " + e.err.Error() }
+func (e *keyStoreError) Unwrap() error { return e.err }
+
+// failed is an error from the backend, marked when it is an outage.
+func (k *keyStore) failed(err error) error {
+	if recall.Unavailable(k.backend, err) {
+		err = &unavailableError{err}
+	}
+	return &keyStoreError{err}
+}
+
 // lookup reads a key's record and tombstone from the store, bypassing the
 // cache, and fills the cache with what it finds.
 func (k *keyStore) lookup(ctx context.Context, id string) (keyRecord, bool, error) {
@@ -321,7 +336,7 @@ func (k *keyStore) lookup(ctx context.Context, id string) (keyRecord, bool, erro
 	}
 	got, err := getter.Get(ctx, k.collection, []string{"key:" + id, "revoked:" + id})
 	if err != nil {
-		return keyRecord{}, false, fmt.Errorf("key store: %w", err)
+		return keyRecord{}, false, k.failed(err)
 	}
 	var rec keyRecord
 	found, revoked := false, false
@@ -385,11 +400,11 @@ func (k *keyStore) Authenticate(ctx context.Context, credential string) (princip
 func (k *keyStore) list(ctx context.Context) ([]keyRecord, error) {
 	keys, _, err := k.backend.List(ctx, k.collection, map[string]any{"kind": "key"}, recall.MaxExport)
 	if err != nil {
-		return nil, fmt.Errorf("key store: %w", err)
+		return nil, k.failed(err)
 	}
 	tombs, _, err := k.backend.List(ctx, k.collection, map[string]any{"kind": "revoked"}, recall.MaxExport)
 	if err != nil {
-		return nil, fmt.Errorf("key store: %w", err)
+		return nil, k.failed(err)
 	}
 	revoked := map[string]bool{}
 	for _, t := range tombs {

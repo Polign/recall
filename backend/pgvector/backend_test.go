@@ -2,10 +2,13 @@ package pgvector
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/Polign/recall"
 	"github.com/Polign/recall/backendtest"
@@ -202,5 +205,24 @@ func TestPasswordSources(t *testing.T) {
 			t.Errorf("%s with %q = %q, want %q", tc.url, tc.password, got, tc.want)
 		}
 		b.Close()
+	}
+}
+
+func TestUnavailable(t *testing.T) {
+	b, err := New(Config{URL: "postgres://u:p@127.0.0.1:1/db?connect_timeout=2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	if _, _, err := b.List(t.Context(), "c", nil, 1); err == nil || !recall.Unavailable(b, err) {
+		t.Errorf("no server = %v, want unavailable", err)
+	}
+	for code, want := range map[string]bool{
+		"08006": true, "53300": true, "57P01": true, "57P03": true, "25006": true, "40001": true, "40P01": true, "57014": true,
+		"28P01": false, "42501": false, "42P01": false, "23505": false, "22P02": false,
+	} {
+		if err := fmt.Errorf("pgvector: put: %w", &pgconn.PgError{Code: code}); recall.Unavailable(b, err) != want {
+			t.Errorf("SQLSTATE %s unavailable = %v, want %v", code, !want, want)
+		}
 	}
 }

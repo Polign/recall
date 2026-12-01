@@ -16,6 +16,8 @@ type creatingBackend struct {
 	*fencingBackend
 	creates int
 	failEnd bool // refuse the write that ends an action
+	// loseAnswer makes creates land and then fail.
+	loseAnswer bool
 }
 
 func (b *creatingBackend) PutFenced(ctx context.Context, c, id string, v []float32, md map[string]any, f Fence) error {
@@ -45,7 +47,10 @@ func (b *creatingBackend) Create(_ context.Context, c, id string, v []float32, m
 	if _, exists := b.db(c).records[id]; exists {
 		return fmt.Errorf("%w: %s", ErrRecordExists, id)
 	}
-	return b.db(c).Put(c, id, v, md)
+	if err := b.db(c).Put(c, id, v, md); err != nil || !b.loseAnswer {
+		return err
+	}
+	return errors.New("connection lost before the answer")
 }
 
 // restore returns the Agent as a process restored from a snapshot taken now

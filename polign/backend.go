@@ -89,6 +89,15 @@ func (e *StatusError) Error() string {
 // when an agent lists a collection it has not written to.
 func (e *StatusError) NotFound() bool { return e.StatusCode == http.StatusNotFound }
 
+// Unavailable reports a server that could not answer: a timeout, a rate limit
+// or a 5xx. A 500 counts, because polign-server answers one when its own
+// storage fails. A 501 is an answer: it has no such operation.
+func (e *StatusError) Unavailable() bool { return unavailableStatus(e.StatusCode) }
+
+func unavailableStatus(code int) bool {
+	return code == http.StatusRequestTimeout || code == http.StatusTooManyRequests || code >= 500 && code != http.StatusNotImplemented
+}
+
 func collectionPath(collection string) (string, error) {
 	if strings.TrimSpace(collection) == "" || collection == "." || collection == ".." {
 		return "", fmt.Errorf("polign: collection is required and cannot be a dot path")
@@ -339,6 +348,10 @@ func (b *Backend) AcquireLease(ctx context.Context, collection, name, holder str
 		}
 		_ = json.Unmarshal(raw, &held)
 		return recall.LeaseGrant{}, &recall.LeaseHeldError{Holder: held.Holder, Expires: held.ExpiresAt}
+	}
+	if errors.As(err, &se) && se.StatusCode == http.StatusBadRequest {
+		// Such as a TTL outside what the server allows.
+		return recall.LeaseGrant{}, fmt.Errorf("%w: %s", recall.ErrInvalidArgument, se.Message)
 	}
 	if err != nil {
 		return recall.LeaseGrant{}, err
