@@ -503,6 +503,13 @@ type ResumeRequest = engine.ResumeRequest
 // one message a harness can hand the model as its starting context.
 type ResumeContext = engine.ResumeContext
 
+// AgentList is the agents Client.Agents found in one collection.
+type AgentList = engine.AgentList
+
+// AgentSummary is one agent as its records show it: its working state in
+// brief and its open tool calls. See Client.Agents.
+type AgentSummary = engine.AgentSummary
+
 // WorkingState is an agent's handoff note to its next instance.
 type WorkingState = engine.WorkingState
 
