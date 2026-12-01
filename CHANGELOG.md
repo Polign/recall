@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Added
+
+- `recall agent list`, `show` and `settle`: look at agents from a terminal.
+  `list` prints every agent with a working state or an open tool call, `show`
+  prints where one stands and its open calls (`-briefing` for what its next
+  process would start from), and `settle` closes an open call with what
+  happened to it and records the outcome as a tool turn. `list` and `show`
+  take no lease; `settle` is refused while the agent's process holds it. In
+  Go these are `Client.Agents` and `Agent.Settle`.
+
 ### Fixed
 
 - Python: writes made by several threads through one `ResumedAgent` no longer

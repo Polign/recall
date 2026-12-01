@@ -458,6 +458,16 @@ anything the old process wrote after the deferred read is continued, not
 overwritten. `ResumeContext.LeaseHeld` and `Agent.LeaseHeld` report which
 state the agent is in.
 
+**From outside the agent.** `Client.Agents` lists the agents in a collection
+that have written a working state or have an open tool call, each with its
+goal, progress and open calls. It reads only and takes no lease, so it works
+while the agents run. An agent that has only recorded turns is not listed;
+resume it by id with `Deferred` to read it. `Agent.Settle` closes an open
+call with an outcome learned outside the run, `done`, `failed` or
+`abandoned`, and for the first two writes the tool turn the model reads, as
+`Reconcile` does. It needs the lease like any write. The `recall agent`
+command (`list`, `show`, `settle`) is these calls from a terminal.
+
 ## Input and stored-event validation
 
 Queries return at most `MaxRecall` (1,000) beliefs and exports read at most

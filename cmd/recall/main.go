@@ -37,7 +37,7 @@ func main() {
 	global := addDatabaseFlags(flag.CommandLine)
 	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Usage = func() {
-		fmt.Fprintln(flag.CommandLine.Output(), "Usage: recall [flags] <command> [options]\n\nCommands: mcp, connect, serve, key, explain, history, ask, diff, reembed, setup, doctor, telemetry, skill\nAgent guide: recall skill (offline)\n\nThe database flags below go before the command or after it:")
+		fmt.Fprintln(flag.CommandLine.Output(), "Usage: recall [flags] <command> [options]\n\nCommands: mcp, connect, serve, key, explain, history, ask, diff, agent, reembed, setup, doctor, telemetry, skill\nAgent guide: recall skill (offline)\n\nThe database flags below go before the command or after it:")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -68,6 +68,8 @@ func main() {
 		err = cmdAsk(global, args, os.Stdout)
 	case "diff":
 		err = cmdDiff(global, args, os.Stdout)
+	case "agent":
+		err = cmdAgent(global, args, os.Stdout)
 	case "reembed":
 		err = cmdReembed(global, args, os.Stdout)
 	case "setup", "doctor":
@@ -77,7 +79,7 @@ func main() {
 	case "skill":
 		err = cmdSkill(args, os.Stdout)
 	default:
-		err = fmt.Errorf("unknown command %q (want mcp, connect, serve, key, explain, history, ask, diff, reembed, setup, doctor, telemetry, skill)", cmd)
+		err = fmt.Errorf("unknown command %q (want mcp, connect, serve, key, explain, history, ask, diff, agent, reembed, setup, doctor, telemetry, skill)", cmd)
 	}
 	if err != nil {
 		log.Fatal(err)

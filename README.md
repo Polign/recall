@@ -235,6 +235,41 @@ writes are stable ([STABILITY.md](STABILITY.md)). The
 [resume example](examples/resume) kills an agent mid-task and continues it in
 a new process.
 
+### Looking at agents from outside
+
+`recall agent` reads agent records from a terminal, without the agent's
+process and without taking its lease:
+
+```text
+$ recall agent list
+AGENT             OPEN CALLS  STATE  WRITTEN           GOAL
+billing-migrator  -           v2     2026-12-01 18:19  Move billing to the v2 API
+mailer            1           -      -                 -
+
+$ recall agent show mailer
+mailer
+  position: 1.1.0 (turns.calls.state)
+  working state: none
+  open calls: 1
+    #1 send_email (external), started, begun 2026-12-01 18:19
+        call id: call_1
+        args: {"subject": "Your car is ready", "to": "maria@example.com"}
+```
+
+An open call is one a crash interrupted. When it could have happened twice
+and nothing can tell whether it happened once, Recall holds it and does not
+run it again. A person who has checked closes it:
+
+```text
+$ recall agent settle mailer 1 -status done -result "sent 14:02" -note "found in the sent folder"
+Call #1 (send_email) of mailer is done.
+```
+
+The outcome is recorded as a tool turn, so the agent reads it when it next
+resumes or catches up. `settle` is a write: it takes the agent's lease and is
+refused while the agent's own process holds it. `show -briefing` prints what
+the agent's next process would start from.
+
 ## Serving many agents
 
 `recall mcp` is one agent, one process. `recall serve` is the same memory and
