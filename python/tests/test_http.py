@@ -1,7 +1,9 @@
+import gc
 import json
 import os
 import tempfile
 import threading
+import time
 import unittest
 import unittest.mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -23,6 +25,11 @@ class StubServer(ThreadingHTTPServer):
         self.renews = 0
         self.memory = {}
         self.lease_headers = []
+        self.idle_seconds = 0
+        self.renewed = []
+        self.renew_error = None
+        self.at_tools = ()
+        self.state_calls = []
 
     @property
     def url(self):
@@ -75,8 +82,9 @@ class StubHandler(BaseHTTPRequestHandler):
         elif method == "tools/list":
             names = ["remember", "recall", "forget"] if self.server.text else ["list_predicates", "remember", "recall", "forget", "explain", "memory_history"]
             if self.server.agent:
-                names += ["agent_resume", "agent_release", "update_working_state"]
-            result = {"tools": [{"name": n, "description": "", "inputSchema": {"type": "object"}} for n in names]}
+                names += ["agent_resume", "agent_release", "update_working_state", "set_pointer"]
+            result = {"tools": [{"name": n, "description": "", "inputSchema": {
+                "type": "object", "properties": {"at": {}} if n in self.server.at_tools else {}}} for n in names]}
         elif method == "tools/call":
             name, args = body["params"]["name"], body["params"]["arguments"]
             if name == "remember":
@@ -90,7 +98,27 @@ class StubHandler(BaseHTTPRequestHandler):
                     found = [b for (s, p), b in self.server.memory.items() if s == args.get("subject") and p == args.get("predicate")]
                 text = json.dumps(found)
             elif name == "agent_resume":
-                text = json.dumps({"agent_id": args["agent_id"], "fresh": True, "briefing": "", "epoch": 7, "lease_held": True})
+                held = not args.get("defer_lease")
+                text = json.dumps({"agent_id": args["agent_id"], "fresh": True, "briefing": "", "epoch": 7 if held else 0,
+                                   "lease_held": held, "position": {"turns": 3, "actions": 0, "state": 0},
+                                   **({"idle_seconds": self.server.idle_seconds} if self.server.idle_seconds else {})})
+            elif name == "agent_acquire":
+                text = json.dumps({"acquired": True, "epoch": 8, "idle_seconds": self.server.idle_seconds})
+            elif name == "agent_context":
+                text = json.dumps({"agent_id": args["agent_id"], "fresh": True, "briefing": ""})
+            elif name == "agent_renew":
+                with self.server.lock:
+                    self.server.renewed.append(self.headers.get("If-Lease"))
+                    code = self.server.renew_error
+                if code:
+                    return self._send(200, {"jsonrpc": "2.0", "id": body["id"], "result": {
+                        "content": [{"type": "text", "text": f"{code}: gone"}], "isError": True,
+                        "structuredContent": {"error": {"code": code, "message": "gone"}}}})
+                text = json.dumps({"renewed": True})
+            elif name == "set_pointer":
+                with self.server.lock:
+                    self.server.state_calls.append((name, args))
+                text = json.dumps({"name": args["name"], "type": args["type"], "fields": args["fields"]})
             elif name in ("update_working_state", "agent_release"):
                 with self.server.lock:
                     self.server.lease_headers.append(self.headers.get("If-Lease"))
@@ -111,6 +139,77 @@ class HTTPTransportTests(unittest.TestCase):
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         return server
+
+    def wait_until(self, done, seconds=5):
+        deadline = time.monotonic() + seconds
+        while not done() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(done())
+
+    def renews_stop(self, server):
+        time.sleep(0.3)  # let a renew already on its way arrive
+        n = len(server.renewed)
+        time.sleep(0.5)
+        self.assertEqual(len(server.renewed), n)
+
+    def test_a_held_agent_is_renewed_until_it_is_released(self):
+        server = self.start()
+        server.idle_seconds = 0.3
+        with Client(url=server.url, api_key="rcl_static_s", agent=True) as client:
+            agent = client.resume("a1")
+            self.wait_until(lambda: len(server.renewed) >= 2)
+            self.assertEqual(set(server.renewed), {"a1:7"})
+            agent.release()
+            self.renews_stop(server)
+
+    def test_a_deferred_agent_is_renewed_once_acquired(self):
+        server = self.start()
+        server.idle_seconds = 0.3
+        with Client(url=server.url, api_key="rcl_static_s", agent=True) as client:
+            agent = client.resume("a1", defer_lease=True)
+            time.sleep(0.4)
+            self.assertEqual(server.renewed, [])
+            self.assertTrue(agent.acquire())
+            self.wait_until(lambda: len(server.renewed) >= 1)
+            self.assertEqual(set(server.renewed), {"a1:8"})
+            agent.release()
+
+    def test_renewing_stops_when_the_agent_is_lost_dropped_or_closed(self):
+        for how in ("lost", "dropped", "closed"):
+            with self.subTest(how=how):
+                server = self.start()
+                server.idle_seconds = 0.3
+                client = Client(url=server.url, api_key="rcl_static_s", agent=True)
+                agent = client.resume("a1")
+                self.wait_until(lambda: len(server.renewed) >= 1)
+                if how == "lost":
+                    server.renew_error = "lease_lost"
+                    with self.assertRaises(RecallError) as caught:
+                        agent.renew()
+                    self.assertEqual(caught.exception.code, "lease_lost")
+                elif how == "dropped":
+                    del agent
+                    gc.collect()
+                else:
+                    client.close()
+                self.renews_stop(server)
+                client.close()
+
+    def test_a_server_that_gives_no_idle_time_is_not_renewed(self):
+        server = self.start()
+        with Client(url=server.url, api_key="rcl_static_s", agent=True) as client:
+            client.resume("a1")
+            time.sleep(0.3)
+            self.assertEqual(server.renewed, [])
+
+    def test_pointer_writes_carry_a_position_only_where_it_is_taken(self):
+        for at_tools, want in (((), None), (("set_pointer",), "3.0.0")):
+            with self.subTest(at_tools=at_tools):
+                server = self.start()
+                server.at_tools = at_tools
+                with Client(url=server.url, api_key="rcl_static_s", agent=True) as client:
+                    client.resume("a1").set_pointer("wip", "git_ref", {"sha": "abc"})
+                self.assertEqual(server.state_calls[0][1].get("at"), want)
 
     def test_remember_and_recall_over_http(self):
         server = self.start()

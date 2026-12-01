@@ -68,12 +68,13 @@ func newAgentRuntime(idle time.Duration) *agentRuntime {
 // bound to the agent, or presents its epoch (held checked it). A write with
 // no epoch counts too. Only /mcp takes one, and nothing there tells callers
 // apart. A read with no epoch, or a refused resume, could be anyone's, and
-// must not keep a crashed holder's agent.
+// must not keep a crashed holder's agent. While an agent is deferred no one
+// holds it and anyone may acquire it, so every call counts.
 func (r *agentRuntime) used(ctx context.Context, id, tool string) {
 	c := callerFrom(ctx)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	deferred := tool == "agent_acquire" && r.epochs[id] == 0
+	deferred := r.epochs[id] == 0
 	if r.agents[id] != nil && (!c.http || c.bound || c.epoch != 0 || stateWrite(tool) || deferred) {
 		r.lastUsed[id] = time.Now()
 	}

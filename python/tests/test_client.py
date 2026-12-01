@@ -190,6 +190,34 @@ class AgentIntegrationTests(unittest.TestCase):
         return Client(command=[os.environ["RECALL_TEST_POLIGN"], "mcp", "-memory-only", "-write", "-agent", "-typed"],
                       agent=True)
 
+    def test_ids_lists_errors_and_renew(self):
+        with self.connect() as client:
+            with client.resume(f"contract-{os.getpid()}") as agent:
+                agent.renew()
+                action = agent.begin_action("lookup", "pure", {"id": 1}, call_id="call_0")
+                agent.end_action(action.seq, "done", result="found")
+                agent.record_turn("user", "first", message_id="m1")
+                agent.set_pointer("wip", "git_ref", {"sha": "abc"})
+                agent.update_working_state(goal="check the contract")
+                for code, call in {
+                    "id_conflict": lambda: agent.begin_action("send_email", "external", call_id="call_0"),
+                    "action_conflict": lambda: agent.end_action(action.seq, "failed"),
+                    "not_found": lambda: agent.fetch_output("nope"),
+                    "invalid_argument": lambda: agent.record_turn("robot", "x"),
+                }.items():
+                    with self.subTest(code=code), self.assertRaises(RecallError) as caught:
+                        call()
+                    self.assertEqual(caught.exception.code, code)
+                self.assertEqual([t.content for t in agent.recent_turns()], ["first"])
+                self.assertEqual([p.name for p in agent.pointers()], ["wip"])
+                self.assertEqual(agent.pending_actions(), [])
+                self.assertEqual(agent.working_state_history()[0].goal, "check the contract")
+                agent._position = Position(0, 0, 0)  # as a restored process has it
+                with self.assertRaises(RolledBack) as caught:
+                    agent.set_pointer("wip", "git_ref", {"sha": "old"})
+                self.assertEqual((caught.exception.at, caught.exception.position), (Position(), Position(1, 1, 1)))
+                agent.catch_up()
+
     def test_resume_writes_records_and_a_second_client_sees_them(self):
         agent_id = "py-agent-" + os.urandom(4).hex()
         with self.connect() as first:
@@ -278,6 +306,13 @@ class AgentIntegrationTests(unittest.TestCase):
         def replay_end(agent):
             agent.end_action(1, "done", "sent")
 
+        def refused(write):
+            # Writing these from an earlier point would put old work back.
+            def touch(agent):
+                with self.assertRaises(RolledBack):
+                    write(agent)
+            return touch
+
         # What a restored process does first, and where that leaves it. A
         # replay that returns the next record is a record it now knows.
         touches = [
@@ -285,8 +320,8 @@ class AgentIntegrationTests(unittest.TestCase):
             (replay_begin, "1.1.0"),
             (replay_end, "1.0.0"),
             (lambda a: a.fetch_output("out-a"), "1.0.0"),
-            (lambda a: a.set_pointer("wip", "git_ref", {"repo": "r", "branch": "b"}), "1.0.0"),
-            (lambda a: a.store_output("more"), "1.0.0"),
+            (refused(lambda a: a.set_pointer("wip", "git_ref", {"repo": "r", "branch": "b"})), "1.0.0"),
+            (refused(lambda a: a.store_output("more")), "1.0.0"),
             (lambda a: a.refresh(), "1.0.0"),
             # Not the next turn: turn 2 is still unseen.
             (lambda a: a.record_turn("assistant", "three", message_id="m-3"), "1.0.0"),

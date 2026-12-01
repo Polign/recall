@@ -79,6 +79,21 @@ func TestServeReleasesACrashedCallersAgent(t *testing.T) {
 	wantCode(t, "the crashed caller's late write", status, body, http.StatusConflict, "lease_lost")
 }
 
+// A deferred agent has no holder and no epoch. Its reader keeps it.
+func TestServeReadsKeepADeferredAgent(t *testing.T) {
+	srv, tenants := newIdleServer(t, staticAuth{"rcl_a": {Namespace: "acme"}}, time.Hour)
+	agent := srv.URL + "/v1/agent/"
+	post(t, agent+"resume", "rcl_a", `{"agent_id":"run-1","defer_lease":true}`)
+	before := time.Now()
+	if status, body := post(t, agent+"recent_turns", "rcl_a", `{"agent_id":"run-1"}`); status != http.StatusOK {
+		t.Fatalf("read: %d %s", status, body)
+	}
+	runtimeOf(t, tenants, "acme").releaseIdle(before)
+	if status, body := post(t, agent+"recent_turns", "rcl_a", `{"agent_id":"run-1"}`); status != http.StatusOK {
+		t.Fatalf("read of an agent still being read: %d %s", status, body)
+	}
+}
+
 func TestServeRenewKeepsAnAgentDuringALongTool(t *testing.T) {
 	srv, tenants := newIdleServer(t, staticAuth{"rcl_a": {Namespace: "acme"}}, time.Hour)
 	agent := srv.URL + "/v1/agent/"

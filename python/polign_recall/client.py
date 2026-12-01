@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -13,6 +14,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import weakref
 from dataclasses import dataclass, field, fields
 from datetime import datetime
 from typing import Any, Callable, Mapping, Sequence
@@ -486,6 +488,9 @@ class SinceReport:
 
 # The writes a position applies to.
 _POSITION_WRITES = frozenset({"record_turn", "begin_action", "end_action", "update_working_state", "agent_milestone"})
+# The writes it applies to as well from recall 0.28. An older server refuses
+# it on them, so it is sent only when the server lists it.
+_LATER_POSITION_WRITES = frozenset({"store_output", "set_pointer", "remove_pointer"})
 _RECORDS_AT = re.compile(r"at (\d+\.\d+\.\d+), records at (\d+\.\d+\.\d+)")
 
 
@@ -500,8 +505,11 @@ def _instant(value: str | datetime, name: str) -> str:
 
 
 def _lease_error(exc: RecallError) -> RecallError:
-    """Give lease failures their own code, so a caller can tell "someone else
-    is running this agent" from a broken call."""
+    """Give lease failures from a server before 0.28 their own code, so a
+    caller can tell "someone else is running this agent" from a broken call.
+    Later servers send the code themselves."""
+    if exc.code != "tool_error":
+        return exc
     text = str(exc)
     if "records are ahead of this process" in text:
         found = _RECORDS_AT.search(text)
@@ -898,6 +906,8 @@ class Client:
         if text and typed:
             raise ValueError("text=True and typed=True name different tools; pass one")
         self.server_version = ""
+        # The tools whose listed arguments include a position.
+        self._takes_at: frozenset[str] = frozenset()
         self.database: Database | None = None
         self._http: _HTTPSession | None = None
         self._process: subprocess.Popen[bytes] | None = None
@@ -994,7 +1004,10 @@ class Client:
             self.database = Database(str(reported["backend"]), str(reported.get("url") or ""), str(reported.get("server") or ""))
 
     def _tool_names(self) -> set[str]:
-        return {t.get("name") for t in self._rpc("tools/list", {}).get("tools", [])}
+        tools = self._rpc("tools/list", {}).get("tools", [])
+        self._takes_at = frozenset(t.get("name") for t in tools
+                                   if "at" in ((t.get("inputSchema") or {}).get("properties") or {}))
+        return {t.get("name") for t in tools}
 
     def _adopt_surface(self, names: set[str], text: bool | None, typed: bool) -> None:
         """Follow the tools the server lists: the typed tools always include
@@ -1119,6 +1132,14 @@ class Client:
         except (KeyError, TypeError) as exc:
             raise RecallError(f"malformed {name} result: {exc}", code="protocol_error") from exc
         if result.get("isError"):
+            # recall 0.28 and later give a State API failure's code and
+            # positions as data.
+            failed = result.get("structuredContent")
+            if isinstance(failed, dict) and isinstance(failed.get("error"), dict) and failed["error"].get("code"):
+                code, message = str(failed["error"]["code"]), str(failed["error"].get("message") or text)
+                if code == "position_behind":
+                    raise RolledBack(message, at=Position.decode(failed.get("at")), position=Position.decode(failed.get("position")))
+                raise RecallError(message, code=code)
             partial = None
             try:
                 partial = json.loads(text).get("partial")
@@ -1375,7 +1396,7 @@ class Client:
             data = self._tool("agent_resume", args)
         except RecallError as exc:
             raise _lease_error(exc) from None
-        return ResumedAgent(self, agent_id, ResumeContext.decode(data))
+        return ResumedAgent(self, agent_id, ResumeContext.decode(data), idle_seconds=_idle_seconds(data))
 
     def close(self) -> None:
         with self._lock:
@@ -1384,7 +1405,8 @@ class Client:
             self._closed = True
             if self._process is None:
                 # An HTTP session holds nothing open. Agents resumed through
-                # it stay held until released or their lease expires.
+                # it stay held until released, or until the server has not
+                # heard from them for its -agent-idle.
                 return
             if self._agent and self._process.poll() is None and self._process.stdin is not None:
                 # Closing stdin ends the session cleanly, and the server then
@@ -1432,6 +1454,37 @@ def _moved(position: Position, tool: str, out: Mapping[str, Any]) -> Position:
     return Position(turns, actions, state)
 
 
+def _rows(data: Any, name: str) -> list[Any]:
+    """A list answer: an object with the list under `name`, or from a server
+    before 0.28 the list itself."""
+    if isinstance(data, Mapping):
+        data = data.get(name)
+    return list(data or [])
+
+
+def _idle_seconds(data: Any) -> float:
+    """How long the server lets this caller go without a call, or zero."""
+    value = data.get("idle_seconds") if isinstance(data, Mapping) else None
+    return float(value) if isinstance(value, (int, float)) and value > 0 else 0.0
+
+
+def _keep_agent(ref: weakref.ref[ResumedAgent], stop: threading.Event, every: float) -> None:
+    """Renew an agent until it is released, lost or no longer used. The thread
+    holds no reference between calls, so an agent that was dropped without
+    release() is let go by the server."""
+    while not stop.wait(every):
+        agent = ref()
+        if agent is None:
+            return
+        try:
+            agent.renew()
+        except RecallError as exc:
+            # Anything else may pass, and there is time to try again.
+            if exc.code in ("lease_lost", "lease_not_held", "not_resumed", "closed", "unauthenticated", "forbidden"):
+                return
+        del agent
+
+
 class ResumedAgent:
     """An agent this client holds. Its writes are what the next resume reads.
 
@@ -1439,9 +1492,14 @@ class ResumedAgent:
     and serialized like the memory calls. Use it as a context manager, or call
     `release` on a clean shutdown so the next process need not wait for the
     lease to expire.
+
+    Over HTTP with a plain key, the server releases an agent it has not heard
+    from for its `-agent-idle`. A background thread calls `renew` well within
+    that, so a long tool call or a quiet spell keeps the agent. It ends with
+    `release`, with the client, or when nothing refers to this object.
     """
 
-    def __init__(self, client: Client, agent_id: str, context: ResumeContext):
+    def __init__(self, client: Client, agent_id: str, context: ResumeContext, *, idle_seconds: float = 0.0):
         self.client = client
         self.agent_id = agent_id
         self.context = context
@@ -1453,6 +1511,21 @@ class ResumedAgent:
         # from before either write would have the second refused as if the
         # process had been rolled back.
         self._position_lock = threading.RLock()
+        self._stop = threading.Event()
+        if self._lease_held:
+            self._keep(idle_seconds)
+
+    def _keep(self, idle_seconds: float) -> None:
+        if idle_seconds > 0:
+            threading.Thread(target=_keep_agent, args=(weakref.ref(self), self._stop, idle_seconds / 3),
+                             name=f"recall-renew-{self.agent_id}", daemon=True).start()
+
+    def renew(self) -> None:
+        """Tell the server this process is still working as the agent. Over
+        HTTP this happens in the background, so call it only to check that
+        the agent is still yours: it raises RecallError with code
+        "lease_lost" or "not_resumed" when it is not. Needs recall 0.28."""
+        self._call("agent_renew")
 
     @property
     def lease_held(self) -> bool:
@@ -1503,6 +1576,7 @@ class ResumedAgent:
             raise
         self._lease_held = True
         self._epoch = int(data.get("epoch") or 0) if isinstance(data, dict) else 0
+        self._keep(_idle_seconds(data))
         # The previous holder may have written after the deferred read.
         if isinstance(data, dict) and data.get("position") is not None:
             self._position = Position.decode(data.get("position"))
@@ -1526,7 +1600,9 @@ class ResumedAgent:
         `call_id` is your harness's id for the call, usually the model's tool
         call id. A call already begun under it is returned as it stands: if
         its status is "done", the tool already ran, so use its result and do
-        not run it again."""
+        not run it again. The id must be unique for the agent: one already
+        used with another tool, class or args raises RecallError with code
+        "id_conflict", and nothing is recorded."""
         if class_ not in ACTION_CLASSES:
             raise ValueError(f"class_ must be one of {', '.join(ACTION_CLASSES)}, got {class_!r}")
         if args is not None and not isinstance(args, str):
@@ -1544,7 +1620,7 @@ class ResumedAgent:
 
     def pending_actions(self) -> list[Action]:
         """Actions begun and never ended, or ended unknown, oldest first."""
-        return [Action.decode(a) for a in self._call("pending_actions") or []]
+        return [Action.decode(a) for a in _rows(self._call("pending_actions"), "actions")]
 
     def reconcile(self, resolver: Callable[[Action], ActionEnd | None] | None = None) -> ReconcileReport:
         """Settle the actions a crash left open, then rebuild `context`. Each
@@ -1576,22 +1652,26 @@ class ResumedAgent:
                                              resolution=(end.resolution if end else "") or "could not tell whether it happened")
                 still.append(action)
                 continue
-            ended = self.end_action(action.seq, end.status, result=end.result or None,
-                                    error=end.error or None, resolution=end.resolution or None)
-            if ended.status in ("done", "failed"):
+            if end.status in ("done", "failed"):
                 # Put the outcome in the history the model reads; a closed
                 # action with no visible result invites the same call again.
-                text = ended.result if ended.status == "done" else f"failed: {ended.error}".strip()
-                text = text or ended.status
-                brief = f"(settled after a crash: {ended.status}; {ended.resolution or '-'}) {text[:300]}"
-                self.record_turn("tool", text, ended.tool, brief=brief[:4000])
-            closed.append(ended)
+                # It goes before the end, so a crash between the two leaves
+                # the action open rather than its result lost, and its id
+                # covers the outcome, so settling again adds no second turn.
+                text = end.result if end.status == "done" else f"failed: {end.error}".strip()
+                text = text or end.status
+                brief = f"(settled after a crash: {end.status}; {end.resolution or action.resolution or '-'}) {text[:300]}"
+                digest = hashlib.sha256(text.encode()).hexdigest()[:16]
+                self.record_turn("tool", text, action.tool, brief=brief[:1000],
+                                 message_id=f"recall:settled:{action.seq}:{digest}")
+            closed.append(self.end_action(action.seq, end.status, result=end.result or None,
+                                          error=end.error or None, resolution=end.resolution or None))
         if closed:
             self.refresh()
         return ReconcileReport(closed=tuple(closed), open=tuple(still))
 
     def _call(self, tool: str, /, **args: Any) -> Any:
-        if tool not in _POSITION_WRITES:
+        if tool not in _POSITION_WRITES and not (tool in _LATER_POSITION_WRITES and tool in self.client._takes_at):
             return self._send(tool, args)
         with self._position_lock:
             if self._position is not None:
@@ -1629,7 +1709,9 @@ class ResumedAgent:
         """Append one message, verbatim. role is system, user, assistant or tool.
         `message_id` is your harness's id for the message, kept with the turn,
         so that after a resume you can tell messages already recorded from
-        new ones. `brief` is a shorter form for the resume briefing (a tool
+        new ones. A message already recorded under it is returned as it is;
+        an id already used for a different message raises RecallError with
+        code "id_conflict". `brief` is a shorter form for the resume briefing (a tool
         call with its long arguments elided, say); the record keeps `content`
         whole."""
         return Turn.decode(self._call("record_turn", role=role, content=content, name=name,
@@ -1637,7 +1719,7 @@ class ResumedAgent:
 
     def recent_turns(self, limit: int | None = None) -> list[Turn]:
         """The newest turns, oldest first (20 by default)."""
-        return [Turn.decode(t) for t in self._call("recent_turns", limit=limit) or []]
+        return [Turn.decode(t) for t in _rows(self._call("recent_turns", limit=limit), "turns")]
 
     def store_output(self, content: str, tool: str | None = None, summary: str | None = None,
                      ref: str | None = None) -> OutputRef:
@@ -1659,16 +1741,17 @@ class ResumedAgent:
         self._call("remove_pointer", name=name)
 
     def pointers(self) -> list[Pointer]:
-        return [Pointer.decode(p) for p in self._call("list_pointers") or []]
+        return [Pointer.decode(p) for p in _rows(self._call("list_pointers"), "pointers")]
 
     def working_state_history(self, limit: int | None = None) -> list[WorkingState]:
         """Earlier versions of the working state, newest first."""
-        return [WorkingState.decode(w) for w in self._call("working_state_history", limit=limit) or []]
+        return [WorkingState.decode(w) for w in _rows(self._call("working_state_history", limit=limit), "states")]
 
     def release(self) -> bool:
         """Hand the lease over now. Returns False if this client no longer
         held the agent, including when the client is already closed (closing
         releases every agent it held)."""
+        self._stop.set()
         try:
             return bool(self._call("agent_release").get("released"))
         except RecallError as exc:

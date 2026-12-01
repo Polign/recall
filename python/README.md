@@ -246,6 +246,11 @@ agent.record_turn("assistant", "Sorry, we got cut off.")
 Once it holds the lease, anything the crashed process wrote after the
 resume is picked up, and new turns continue after it.
 
+Against a `recall serve`, an agent that makes no call for the server's
+`-agent-idle` (5 minutes by default) is released, so a crashed process does
+not keep it. The client calls `agent.renew()` in the background while you
+hold the agent, so a long tool call is fine.
+
 The other methods write what the next resume reads: `update_working_state`
 (fields you leave out are kept), `milestone`, `record_turn` (a turn longer
 than the output threshold is stored whole and the turn keeps a reference),
@@ -303,6 +308,11 @@ A new action and one a crash left open are both `started`, so read the open
 ones before the begin. An open external call (`started` or `unknown`) may
 already have happened: check the outside system before sending it again. To
 try a `failed` or `abandoned` call again, begin it under a new id.
+
+Ids must be unique for the agent. One already used for a different call or
+message raises `RecallError` with code `"id_conflict"`: nothing was recorded,
+so do not take the recorded result for the new call. Some models number their
+tool calls from zero each turn; add something unique to each turn to those.
 
 `agent.position` is how far through its records the agent has seen: where
 they stood when it resumed or last caught up, moved on by each of its own
