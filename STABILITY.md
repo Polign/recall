@@ -63,7 +63,9 @@ Removal happens in a minor release, under a **Breaking** heading in
 - Security fixes to the binaries and their dependencies ship as a patch
   release of the current minor.
 - Every release is checked before it is tagged: the test suite against
-  polign_db, PostgreSQL and MongoDB, `govulncheck` on the source and on the
+  polign_db, PostgreSQL and MongoDB, an upgrade test in which older releases
+  write to every backend and this one carries on from what they wrote,
+  `govulncheck` on the source and on the
   built binary, open Dependabot alerts, and a build and smoke test of the
   container image. These run in CI on every change.
 

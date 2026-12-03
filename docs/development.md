@@ -101,6 +101,23 @@ docker run -d -p 27018:27017 mongo:8.0
 RECALL_MONGODB_URL=mongodb://localhost:27018/ go test ./backend/mongodb
 ```
 
+The upgrade test checks that stores written by real older releases still
+work. Each older binary writes memory and an agent's records over MCP, then
+this build must read them back, carry the agent on, recognize the ids the old
+release recorded and write on top. It uses the same database variables, and
+starts a polign-server from `POLIGN_SERVER_BIN`. CI runs it from 0.21.0,
+0.24.0 and the last release:
+
+```sh
+go build -o /tmp/recall-new ./cmd/recall
+for t in v0.21.0 v0.24.0 v0.27.0; do
+  mkdir -p /tmp/src-$t && git archive $t | tar -x -C /tmp/src-$t
+  (cd /tmp/src-$t && go build -ldflags "-X main.version=${t#v}" -o /tmp/recall-$t ./cmd/recall)
+done
+POLIGN_SERVER_BIN=$(which polign-server) RECALL_PGVECTOR_URL=... RECALL_MONGODB_URL=... \
+  python3 tests/upgrade_e2e.py /tmp/recall-new /tmp/recall-v0.*
+```
+
 To run only the memory implementation or verify an audit fixture:
 
 ```sh

@@ -37,6 +37,9 @@ jobs:
           - 6333:6333
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The upgrade test builds older releases from their tags.
+          fetch-depth: 0
 
       - uses: actions/setup-go@v5
         with:
@@ -108,6 +111,27 @@ jobs:
           python tests/setup_e2e.py "$RUNNER_TEMP/recall" "$POLIGN_SERVER_BIN"
           python -m pip install --no-deps ./python
           RECALL_TEST_POLIGN="$RUNNER_TEMP/recall" RECALL_TEST_SERVER="$POLIGN_SERVER_BIN" python python/tests/restart.py
+
+      # Stores written by real older releases: each one, built from its tag,
+      # writes memory and an agent on every backend, and this build must read
+      # them back, carry on and write on top. 0.21.0 is the first release
+      # with the MongoDB backend and actions; the last release before this
+      # commit is always included.
+      - name: Upgrade from older releases
+        env:
+          RECALL_PGVECTOR_URL: postgres://postgres:recall@localhost:5432/postgres
+          RECALL_MONGODB_URL: mongodb://localhost:27017/?directConnection=true
+          RECALL_QDRANT_URL: http://localhost:6333
+        run: |
+          last=$(git describe --tags --abbrev=0 --exclude '*-*' HEAD^)
+          olds=()
+          for t in $(printf '%s\n' v0.21.0 v0.24.0 "$last" | sort -uV); do
+            mkdir -p "$RUNNER_TEMP/src-$t"
+            git archive "$t" | tar -x -C "$RUNNER_TEMP/src-$t"
+            (cd "$RUNNER_TEMP/src-$t" && go build -ldflags "-X main.version=${t#v}" -o "$RUNNER_TEMP/recall-$t" ./cmd/recall)
+            olds+=("$RUNNER_TEMP/recall-$t")
+          done
+          python tests/upgrade_e2e.py "$RUNNER_TEMP/recall" "${olds[@]}"
 
       - name: Release config
         uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a # v6.4.0
