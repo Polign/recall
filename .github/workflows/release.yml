@@ -132,7 +132,6 @@ jobs:
   # this workflow file and the `pypi` environment, so no token is stored.
   pypi:
     needs: goreleaser
-    if: ${{ !contains(github.ref_name, '-') }} # no PyPI upload for prereleases
     runs-on: ubuntu-24.04
     environment: pypi
     permissions:
@@ -146,17 +145,20 @@ jobs:
           python-version: "3.12"
 
       # The Python version is written by hand in two places; a mismatch with
-      # the tag fails here instead of publishing a stray version.
+      # the tag fails here instead of publishing a stray version. A
+      # prerelease tag is spelled the PyPI way there: v1.0.0-rc.1 is 1.0.0rc1,
+      # which pip installs only with --pre.
       - name: Check the package version matches the tag
         working-directory: python
         run: |
-          want="${GITHUB_REF_NAME#v}"
+          want="$(sed -E 's/-rc\.?([0-9]+)$/rc\1/; s/-beta\.?([0-9]+)$/b\1/; s/-alpha\.?([0-9]+)$/a\1/' <<<"${GITHUB_REF_NAME#v}")"
           pkg="$(grep -m1 '^version = ' pyproject.toml | cut -d'"' -f2)"
           mod="$(grep -m1 '^__version__ = "' polign_recall/__init__.py | cut -d'"' -f2)"
           if [ "$want" != "$pkg" ] || [ "$want" != "$mod" ]; then
             echo "::error::tag ${GITHUB_REF_NAME} needs version ${want}; pyproject.toml says ${pkg}, __init__.py says ${mod}"
             exit 1
           fi
+          echo "PY_VERSION=$want" >> "$GITHUB_ENV"
 
       - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
         with:
@@ -180,7 +182,7 @@ jobs:
         run: |
           python -m pip install build
           python -m build python --outdir dist
-          python packaging/build_wheels.py --wheel dist/polign_recall-${GITHUB_REF_NAME#v}-py3-none-any.whl \
+          python packaging/build_wheels.py --wheel "dist/polign_recall-${PY_VERSION}-py3-none-any.whl" \
             --archives "$RUNNER_TEMP/release" --out dist
           ls -l dist
 
@@ -195,6 +197,9 @@ jobs:
   # io.github.Polign namespace; no token is stored.
   mcp-registry:
     needs: pypi
+    # The registry lists one version, so a prerelease leaves it on the last
+    # stable one.
+    if: ${{ !contains(github.ref_name, '-') }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read

@@ -97,6 +97,9 @@ A setup saved by any earlier release is still read, and
   written by earlier releases are read as before.
 - The MongoDB backend's storage layout is stable and part of the 1.0 promise,
   as are the other backends'.
+- A prerelease tag (`v1.0.0-rc.1`) is published to PyPI too, as `1.0.0rc1`,
+  which pip installs only with `--pre`. The MCP Registry and the Homebrew
+  cask stay on the last stable release.
 - Releases run the whole CI on the tagged commit, and stop on an open
   Dependabot alert, before anything is published. The container image is
   published by the release itself: it was meant to start when the GitHub
