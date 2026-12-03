@@ -180,7 +180,7 @@ Key management (0.16): `recall key create | list | revoke` against the backend, 
 | unauthenticated | 401 | No credential, or one the server does not know. |
 | namespace_mismatch | 403 | The request names a namespace, agent or session the credential does not carry. |
 | unregistered_predicate | 400 | Closed registry, unknown predicate. Use `note`. |
-| invalid_argument | 400 | Unknown field, wrong type, bad instant. |
+| invalid_argument | 400 | Unknown field, wrong type, bad instant. `remember` ignores fields it does not know, and 1.0 keeps that. |
 | tool_error | 400 | The operation refused the request for a reason in its message. |
 | backend_unavailable | 503 | The database or the embedding service did not answer (0.28). The call may work later. A write may still have been made: repeating `remember` or `forget` is safe, because each reads what is held first and does not write twice. Before 0.28 this was `400 tool_error`. |
 | forbidden | 403 | A non-admin key called key management. |
