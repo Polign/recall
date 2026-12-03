@@ -27,6 +27,13 @@
   saved setup now wins over it; before, `PGPASSWORD` won.
 - Go: `BackendDriver.URLEnv` and `BackendDriver.KeyEnv`, deprecated in
   0.23.0, are removed. Delete them from a driver that sets them.
+- Memory API: when the database or the embedding service cannot answer,
+  `/v1/remember`, `/v1/recall` and the other memory routes answer
+  `503 backend_unavailable`. They answered `400 tool_error`, as for a request
+  the server refused, so a caller could not tell an outage it should retry
+  from a request it should fix. Over MCP the message is unchanged, and
+  `structuredContent` carries the code. Other failures keep their codes.
+  Repeating `remember` or `forget` after a 503 is safe.
 
 State API, the last breaking changes planned before 1.0. Stored records do
 not change. Upgrade the Python client (`polign-recall`) before a server it

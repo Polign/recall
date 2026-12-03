@@ -381,7 +381,7 @@ func (s *mcpServer) callTool(ctx context.Context, params json.RawMessage) (any, 
 			_, code := stateError(err)
 			return stateToolError(code, err.Error(), err), nil
 		}
-		return toolResult(err.Error(), true), nil
+		return memoryToolError(err), nil
 	}
 	return toolResult(out, false), nil
 }
@@ -396,6 +396,32 @@ func (s *mcpServer) runTool(ctx context.Context, name string, args json.RawMessa
 		return out, err
 	}
 	return "", fmt.Errorf("unknown memory tool %q", name)
+}
+
+// memoryToolError is a failed memory tool call. Its text is the error, as it
+// always was. An outage also carries the code backend_unavailable in
+// structuredContent, in the shape HTTP answers with, and a remember that
+// wrote part of a passage carries what it wrote there as partial.
+func memoryToolError(err error) map[string]any {
+	out := toolResult(err.Error(), true)
+	var down *unavailableError
+	if !errors.As(err, &down) {
+		return out
+	}
+	body := map[string]any{"error": map[string]any{"code": "backend_unavailable", "message": err.Error()}}
+	var pe *partialError
+	if errors.As(err, &pe) {
+		var decoded struct {
+			Partial json.RawMessage `json:"partial"`
+			Error   string          `json:"error"`
+		}
+		if json.Unmarshal(pe.partial, &decoded) == nil {
+			body["partial"] = decoded.Partial
+			body["error"] = map[string]any{"code": "backend_unavailable", "message": decoded.Error}
+		}
+	}
+	out["structuredContent"] = body
+	return out
 }
 
 func toolResult(text string, isError bool) map[string]any {

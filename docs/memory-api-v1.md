@@ -167,7 +167,7 @@ A client needs a URL and one credential. Nothing else is configuration: the serv
 | RECALL_API_KEY | A Recall key, `rcl_<id>_<secret>`. | 0.16 |
 | RECALL_TOKEN_FILE | Path to a projected Kubernetes service account token with audience `recall`, exchanged for a key at `POST /v1/auth/kubernetes`. The exchange, and what the server derives from the token, are in the State API document, [Kubernetes workload identity](state-api-v1.md#5-kubernetes-workload-identity). | 0.16 |
 | RECALL_AGENT, RECALL_SESSION | Informational in Kubernetes mode (the server derives them); authoritative otherwise. | 0.16 |
-| RECALL_BACKEND, RECALL_BACKEND_URL, RECALL_BACKEND_KEY, RECALL_COLLECTION, RECALL_PREDICATES, RECALL_EMBED_URL, RECALL_EXTRACT_MODEL | Direct-to-backend configuration for `recall mcp` without a server; see [mcp.md](mcp.md). The POLIGN_ spellings and each backend's own URL variable are read as aliases until 0.25. | 0.23 |
+| RECALL_BACKEND, RECALL_BACKEND_URL, RECALL_BACKEND_KEY, RECALL_COLLECTION, RECALL_PREDICATES, RECALL_EMBED_URL, RECALL_EXTRACT_MODEL | Direct-to-backend configuration for `recall mcp` without a server; see [mcp.md](mcp.md). The POLIGN_ spellings and each backend's own URL variable were removed in 0.28; where one would have been used, `recall` stops and names its replacement. | 0.23 |
 
 Keys: `rcl_<id>_<secret>`. The store holds the SHA-256 of the key, the namespace, the optional agent and session, and an optional expiry, as write-once records in a control collection beside the memory. Renewal rewrites the expiry. Revocation writes a tombstone that is never overwritten and that every check reads, so a late renewal cannot resurrect a revoked key. A revoked or expired key is refused within the server's auth cache TTL (`-auth-cache-ttl`, default 30 seconds), which the server prints at start. Keys minted from Kubernetes workload tokens are never renewed; see the [State API](state-api-v1.md#5-kubernetes-workload-identity).
 
@@ -182,8 +182,11 @@ Key management (0.16): `recall key create | list | revoke` against the backend, 
 | unregistered_predicate | 400 | Closed registry, unknown predicate. Use `note`. |
 | invalid_argument | 400 | Unknown field, wrong type, bad instant. |
 | tool_error | 400 | The operation refused the request for a reason in its message. |
+| backend_unavailable | 503 | The database or the embedding service did not answer (0.28). The call may work later. A write may still have been made: repeating `remember` or `forget` is safe, because each reads what is held first and does not write twice. Before 0.28 this was `400 tool_error`. |
 | forbidden | 403 | A non-admin key called key management. |
 | renew_with_token | 409 | The key was minted from a workload token and is not renewed; exchange the token again. |
 | unsupported | 501 | The backend lacks the capability (for example the State API without leases). |
 
-The State API's own codes (`lease_held`, `lease_lost`, `lease_not_held`, `not_resumed`, `already_resumed`) are in [state-api-v1.md](state-api-v1.md#8-errors). MCP carries the same codes in the tool error text.
+The State API's own codes (`lease_held`, `lease_lost`, `lease_not_held`, `not_resumed`, `already_resumed` and the rest) are in [state-api-v1.md](state-api-v1.md#8-errors).
+
+Over MCP a failed memory tool is a tool result with `isError` and the message as its text. When the failure is an outage, `structuredContent` also carries `{"error": {"code": "backend_unavailable", "message": ...}}`, the shape HTTP answers with, and a free-text `remember` that stored some of a passage's statements before the outage carries them under `partial`.

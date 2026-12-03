@@ -697,11 +697,19 @@ func (f *frontDoor) handleREST(w http.ResponseWriter, r *http.Request, p princip
 	}
 	out, err := s.runTool(r.Context(), tool, args)
 	if err != nil {
-		code := "tool_error"
-		if strings.HasPrefix(err.Error(), "arguments:") {
+		status, code := http.StatusBadRequest, "tool_error"
+		var down *unavailableError
+		switch {
+		case errors.As(err, &down):
+			// The database or the embedding service did not answer. A write
+			// may still have been made. Repeating remember or forget is safe:
+			// each reads what is held first, so one that landed is not made
+			// twice, though a repeated forget then counts nothing withdrawn.
+			status, code = http.StatusServiceUnavailable, "backend_unavailable"
+		case strings.HasPrefix(err.Error(), "arguments:"):
 			code = "invalid_argument"
 		}
-		writeError(w, http.StatusBadRequest, code, err.Error())
+		writeError(w, status, code, err.Error())
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")

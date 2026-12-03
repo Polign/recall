@@ -1142,13 +1142,14 @@ class Client:
             raise RecallError(f"malformed {name} result: {exc}", code="protocol_error") from exc
         if result.get("isError"):
             # recall 0.28 and later give a State API failure's code and
-            # positions as data.
+            # positions as data, and a memory tool's outage as
+            # backend_unavailable, with what a remember stored before it.
             failed = result.get("structuredContent")
             if isinstance(failed, dict) and isinstance(failed.get("error"), dict) and failed["error"].get("code"):
                 code, message = str(failed["error"]["code"]), str(failed["error"].get("message") or text)
                 if code == "position_behind":
                     raise RolledBack(message, at=Position.decode(failed.get("at")), position=Position.decode(failed.get("position")))
-                raise RecallError(message, code=code)
+                raise RecallError(message, code=code, partial=failed.get("partial"))
             partial = None
             try:
                 partial = json.loads(text).get("partial")

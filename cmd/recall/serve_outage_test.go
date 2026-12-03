@@ -114,6 +114,55 @@ func TestServeStateAPIDuringAnOutage(t *testing.T) {
 	wantCode(t, "a lease the database does not allow", status, body, http.StatusBadRequest, "invalid_argument")
 }
 
+// The memory routes say outage the same way, and a caller's own mistake is
+// still a 400.
+func TestServeMemoryAPIDuringAnOutage(t *testing.T) {
+	db := newFaultyDB(t)
+	srv := db.serve(t, staticAuth{"rcl_a": {Namespace: "acme"}}, nil)
+	fact := `{"subject":"user","predicate":"prefers_editor","value":"helix"}`
+	for _, code := range []int32{500, 503} {
+		db.status.Store(code)
+		status, body := post(t, srv.URL+"/v1/remember", "rcl_a", fact)
+		wantCode(t, fmt.Sprintf("remember while the database answers %d", code), status, body, http.StatusServiceUnavailable, "backend_unavailable")
+	}
+	db.status.Store(0)
+	db.hangUp.Store(true)
+	status, body := post(t, srv.URL+"/v1/recall", "rcl_a", `{"subject":"user","predicate":"prefers_editor"}`)
+	wantCode(t, "recall with no database", status, body, http.StatusServiceUnavailable, "backend_unavailable")
+	status, body = post(t, srv.URL+"/mcp", "rcl_a", call(3, "remember", fact))
+	if status != http.StatusOK || !strings.Contains(body, `"isError":true`) || !strings.Contains(body, `"code":"backend_unavailable"`) {
+		t.Errorf("remember over /mcp: %d %s", status, body)
+	}
+	db.hangUp.Store(false)
+
+	// A refusal that is not an outage keeps its old code.
+	status, body = post(t, srv.URL+"/v1/forget", "rcl_a", `{"subject":"user"}`)
+	if status != http.StatusBadRequest || !strings.Contains(body, `"code":"`) || strings.Contains(body, "backend_unavailable") {
+		t.Errorf("a refused forget: %d %s", status, body)
+	}
+	status, body = post(t, srv.URL+"/mcp", "rcl_a", call(4, "forget", `{"subject":"user"}`))
+	if !strings.Contains(body, `"isError":true`) || strings.Contains(body, "structuredContent") {
+		t.Errorf("a refused forget over /mcp carries a code: %d %s", status, body)
+	}
+
+	// After an answer is lost, remembering again writes nothing twice.
+	fact = `{"subject":"user","predicate":"prefers_editor","value":"zed"}`
+	db.dropWrites.Store(1)
+	status, body = post(t, srv.URL+"/v1/remember", "rcl_a", fact)
+	wantCode(t, "remember whose answer is lost", status, body, http.StatusServiceUnavailable, "backend_unavailable")
+	if db.dropWrites.Load() > 0 {
+		t.Fatal("remember wrote nothing, so no answer was lost")
+	}
+	db.dropWrites.Store(0)
+	if status, body = post(t, srv.URL+"/v1/remember", "rcl_a", fact); status != http.StatusOK {
+		t.Fatalf("remember again: %d %s", status, body)
+	}
+	_, body = post(t, srv.URL+"/v1/history", "rcl_a", `{"subject":"user","predicate":"prefers_editor"}`)
+	if n := strings.Count(body, `"zed"`); n != 1 {
+		t.Fatalf("history after the retry has zed %d times: %s", n, body)
+	}
+}
+
 // A 503 does not say the write failed. Repeating it with the same id finds
 // the one that was made.
 func TestServeRetryAfterALostAnswerWritesOnce(t *testing.T) {

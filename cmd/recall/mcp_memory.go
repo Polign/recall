@@ -242,8 +242,31 @@ func (s *mcpServer) runMemoryTool(ctx context.Context, name string, args json.Ra
 	m := s.memory.forRequest(ctx)
 	if m.text {
 		out, err := m.runTextTool(name, args)
+		if recall.Unavailable(s.memory.backend, err) {
+			err = &unavailableError{err}
+		}
 		return out, true, err
 	}
+	out, err := m.runTypedTool(name, args)
+	if recall.Unavailable(s.memory.backend, err) {
+		err = &unavailableError{err}
+	}
+	return out, true, err
+}
+
+// partialError is a remember that wrote some of a passage's statements
+// before it failed. Its text is the JSON of what was written and the error,
+// and it still unwraps to the failure.
+type partialError struct {
+	text    string
+	partial json.RawMessage
+	err     error
+}
+
+func (e *partialError) Error() string { return e.text }
+func (e *partialError) Unwrap() error { return e.err }
+
+func (m *memoryRuntime) runTypedTool(name string, args json.RawMessage) (string, error) {
 	var out string
 	var err error
 	switch name {
@@ -264,7 +287,7 @@ func (s *mcpServer) runMemoryTool(ctx context.Context, name string, args json.Ra
 	case "diff":
 		out, err = m.toolDiff(args)
 	}
-	return out, true, err
+	return out, err
 }
 
 func (m *memoryRuntime) toolTimeline(args json.RawMessage) (string, error) {
@@ -402,7 +425,7 @@ func (m *memoryRuntime) toolRemember(args json.RawMessage) (string, error) {
 		result, err := m.client.RememberTextAt(m.ctx, a.Text, extractor, observedAt)
 		if err != nil && len(result.Results) > 0 {
 			encoded, _ := marshalWithoutEvidence(map[string]any{"partial": result, "error": err.Error()})
-			return "", fmt.Errorf("%s", encoded)
+			return "", &partialError{text: encoded, partial: json.RawMessage(encoded), err: err}
 		}
 		if err != nil {
 			return "", err

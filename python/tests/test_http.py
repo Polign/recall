@@ -29,6 +29,7 @@ class StubServer(ThreadingHTTPServer):
         self.renewed = []
         self.renew_error = None
         self.down = False
+        self.memory_down = False
         self.at_tools = ()
         self.state_calls = []
 
@@ -90,6 +91,11 @@ class StubHandler(BaseHTTPRequestHandler):
                 "type": "object", "properties": {"at": {}} if n in self.server.at_tools else {}}} for n in names]}
         elif method == "tools/call":
             name, args = body["params"]["name"], body["params"]["arguments"]
+            if name == "remember" and self.server.memory_down:
+                partial = {"results": [{"stored": {"value": "vim"}}]}
+                return self._send(200, {"jsonrpc": "2.0", "id": body["id"], "result": {
+                    "content": [{"type": "text", "text": json.dumps({"partial": partial, "error": "polign: EOF"})}], "isError": True,
+                    "structuredContent": {"error": {"code": "backend_unavailable", "message": "polign: EOF"}, "partial": partial}}})
             if name == "remember":
                 belief = dict(subject=args["subject"], predicate=args["predicate"], value=args["value"], confidence=1,
                               source="user_stated", kind="fact", observed_at="2026-10-12T09:00:00Z", event_id="e1")
@@ -239,6 +245,16 @@ class HTTPTransportTests(unittest.TestCase):
             beliefs = client.recall("user", "prefers_editor")
             self.assertEqual([b.value for b in beliefs], ["vim"])
             self.assertEqual(client.predicates(), [])
+
+    def test_a_memory_outage_has_a_code_and_keeps_what_was_stored(self):
+        server = self.start()
+        server.memory_down = True
+        with Client(url=server.url, api_key="rcl_static_s") as client:
+            with self.assertRaises(RecallError) as caught:
+                client.remember("user", "prefers_editor", "vim")
+        self.assertEqual(caught.exception.code, "backend_unavailable")
+        self.assertEqual(str(caught.exception), "polign: EOF")
+        self.assertEqual(caught.exception.partial, {"results": [{"stored": {"value": "vim"}}]})
 
     def test_a_resumed_agent_sends_its_lease_epoch(self):
         server = self.start()
