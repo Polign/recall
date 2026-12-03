@@ -18,6 +18,26 @@ class ServerJSON(unittest.TestCase):
         pyproject = (ROOT / "python" / "pyproject.toml").read_text()
         self.assertIn(f'version = "{doc["version"]}"', pyproject)
 
+    def test_package_is_the_pypi_package_at_the_same_version(self):
+        doc = json.loads((ROOT / "server.json").read_text())
+        (package,) = doc["packages"]
+        self.assertEqual(package["registryType"], "pypi")
+        self.assertEqual(package["identifier"], "polign-recall")
+        self.assertEqual(package["version"], doc["version"])
+
+    def test_package_command_exists(self):
+        # A client runs `uvx <identifier> <arguments>`, so the package needs a
+        # console script with the identifier's name.
+        doc = json.loads((ROOT / "server.json").read_text())
+        pyproject = (ROOT / "python" / "pyproject.toml").read_text()
+        self.assertIn(f'\n{doc["packages"][0]["identifier"]} = "polign_recall.__main__:main"', pyproject)
+
+    def test_pypi_readme_names_the_server(self):
+        # The registry checks PyPI ownership by this line in the package README.
+        doc = json.loads((ROOT / "server.json").read_text())
+        readme = (ROOT / "python" / "README.md").read_text()
+        self.assertIn(f'<!-- mcp-name: {doc["name"]} -->', readme)
+
 
 if __name__ == "__main__":
     unittest.main()

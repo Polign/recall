@@ -105,6 +105,11 @@ A setup saved by any earlier release is still read, and
 
 ### Added
 
+- The MCP Registry entry is installable. `server.json` names the
+  `polign-recall` PyPI package, so a client that reads the registry can start
+  the server itself, and each release publishes the entry. The package gains
+  a `polign-recall` command that runs the bundled `recall` binary with the
+  same arguments, which is what `uvx polign-recall mcp -write` needs.
 - PostgreSQL and MongoDB record a storage format for each collection, and
   refuse a collection in a newer format than they know, naming it and saying
   to upgrade. A collection made before 0.28.0 is format 1. On PostgreSQL the

@@ -2,7 +2,8 @@
 # `recall` binary as GitHub release archives with SBOMs and a Sigstore-signed
 # checksum manifest, the Homebrew cask, and `polign-recall` on PyPI: the
 # Python client with the binary inside, as one wheel per platform, plus a
-# pure wheel and an sdist for every other platform.
+# pure wheel and an sdist for every other platform, and the MCP Registry
+# entry that points at that package.
 name: release
 
 on:
@@ -188,3 +189,32 @@ jobs:
         with:
           packages-dir: dist
           skip-existing: true
+
+  # The MCP Registry entry points at the PyPI package, so it is published
+  # after the upload. GitHub OIDC proves this repository owns the
+  # io.github.Polign namespace; no token is stored.
+  mcp-registry:
+    needs: pypi
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write # OIDC token for the registry login
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check server.json matches the tag
+        run: |
+          want="${GITHUB_REF_NAME#v}"
+          got="$(jq -r '[.version, .packages[].version] | unique | join(" ")' server.json)"
+          if [ "$want" != "$got" ]; then
+            echo "::error::tag ${GITHUB_REF_NAME} needs version ${want} throughout server.json; it says ${got}"
+            exit 1
+          fi
+
+      - name: Publish to the MCP Registry
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_linux_amd64.tar.gz" \
+            | tar xz mcp-publisher
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish

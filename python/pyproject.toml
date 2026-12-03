@@ -19,6 +19,11 @@ dependencies = [
     "polign_db>=0.12.0; (sys_platform == 'linux' or sys_platform == 'darwin' or sys_platform == 'win32') and (platform_machine == 'x86_64' or platform_machine == 'AMD64' or platform_machine == 'arm64' or platform_machine == 'aarch64' or platform_machine == 'ARM64')",
 ]
 
+# `polign-recall` runs the bundled `recall` binary, so `uvx polign-recall mcp`
+# works: uvx and MCP clients run a package by its own name.
+[project.scripts]
+polign-recall = "polign_recall.__main__:main"
+
 [project.urls]
 Repository = "https://github.com/Polign/recall"
 

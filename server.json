@@ -1,12 +1,24 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.Polign/recall",
-  "title": "Recall",
+  "title": "Polign Recall",
   "description": "Memory and state for AI agents: every correction kept with its history, and resume after a crash.",
   "repository": {
     "url": "https://github.com/Polign/recall",
     "source": "github"
   },
   "websiteUrl": "https://github.com/Polign/recall/blob/main/docs/mcp.md",
-  "version": "0.27.0"
+  "version": "0.27.0",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "polign-recall",
+      "version": "0.27.0",
+      "transport": { "type": "stdio" },
+      "packageArguments": [
+        { "type": "positional", "value": "mcp" },
+        { "type": "named", "name": "-write" }
+      ]
+    }
+  ]
 }
