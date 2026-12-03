@@ -1,5 +1,7 @@
 # Polign Recall
 
+[![Polign/recall MCP server](https://glama.ai/mcp/servers/Polign/recall/badges/score.svg)](https://glama.ai/mcp/servers/Polign/recall)
+
 Recall gives an agent memory and state that survive the conversation and the
 process. Memory is what the agent knows: facts a user stated, with every
 correction kept, so the agent can say what it believes now, what it believed
