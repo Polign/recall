@@ -86,7 +86,7 @@ does not determine how long memories are kept.
 
 ## Memory tools
 
-`recall mcp` serves three tools with no predicates in them. Give
+`recall mcp` serves five tools with no predicates in them. Give
 `-extract-model <provider:model>` so the server works out the facts:
 
 | Tool | Takes | What it does |
@@ -94,6 +94,8 @@ does not determine how long memories are kept.
 | `remember` | `text` | The server works out the statements in the text, files them, and keeps the text as the record. A newer statement replaces an older one. |
 | `recall` | `question` | Answers with current memories as sentences, each with what it replaced and how many days ago it was stated. |
 | `forget` | `text` | Withdraws the facts a description names, such as "my editor". The texts they came from stay. |
+| `history` | `question` | How something remembered changed: every statement about it, oldest first, and what is believed now. |
+| `diff` | `from`, `to` | What began or stopped being believed between two instants. |
 
 The model is called on every `remember` and `forget`, so pick one that answers
 in a second or two: a local thinking model such as `qwen3:8b` took 24 to 82
