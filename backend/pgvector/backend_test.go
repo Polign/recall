@@ -2,6 +2,7 @@ package pgvector
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"reflect"
@@ -224,5 +225,51 @@ func TestUnavailable(t *testing.T) {
 		if err := fmt.Errorf("pgvector: put: %w", &pgconn.PgError{Code: code}); recall.Unavailable(b, err) != want {
 			t.Errorf("SQLSTATE %s unavailable = %v, want %v", code, !want, want)
 		}
+	}
+}
+
+// TestStorageFormat starts from a schema made before 0.28, with no format
+// column, and checks that a new process adds the column, reads the old
+// collection as format 1, and refuses one marked with a newer format.
+func TestStorageFormat(t *testing.T) {
+	url := os.Getenv("RECALL_PGVECTOR_URL")
+	if url == "" {
+		t.Skip("set RECALL_PGVECTOR_URL to run against PostgreSQL with pgvector")
+	}
+	ctx := t.Context()
+	open := func() *Backend {
+		b, err := New(Config{URL: url, Schema: "recall_test_format"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(b.Close)
+		return b
+	}
+	b := open()
+	t.Cleanup(func() { _, _ = b.pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS recall_test_format CASCADE") })
+	v := []float32{1, 0, 0}
+	for _, c := range []string{"old", "newer"} {
+		if err := b.Put(ctx, c, "e1", v, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := b.pool.Exec(ctx, "ALTER TABLE recall_test_format.recall_collections DROP COLUMN format"); err != nil {
+		t.Fatal(err)
+	}
+	fresh := open()
+	if got, err := fresh.Get(ctx, "old", []string{"e1"}); err != nil || len(got) != 1 {
+		t.Fatalf("a collection from before the format column: %v, %d rows", err, len(got))
+	}
+	if !fresh.formatCol {
+		t.Fatal("the format column was not added")
+	}
+	if _, err := b.pool.Exec(ctx, "UPDATE recall_test_format.recall_collections SET format = $1 WHERE name = 'newer'", StorageFormat+1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := open().Get(ctx, "newer", []string{"e1"}); !errors.Is(err, ErrNewerFormat) {
+		t.Fatalf("read of a newer format: %v", err)
+	}
+	if err := open().Put(ctx, "newer", "e2", v, nil); !errors.Is(err, ErrNewerFormat) {
+		t.Fatalf("write to a newer format: %v", err)
 	}
 }

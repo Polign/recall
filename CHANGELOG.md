@@ -76,9 +76,26 @@ A setup saved by any earlier release is still read, and
 
 - The State API will be part of the 1.0 promise. `STABILITY.md` no longer
   allows 1.0 to leave it out.
+- MongoDB: on a replica set, every write commits together with its
+  collection's revision. Before, a memory write and its revision were two
+  steps, and a crash between them could leave a running reader's cached
+  answer stale for up to 30 seconds or until the next write. Writers to one
+  collection now conflict and retry on a replica set instead of queuing; on
+  a laptop, 32 writers at once still made 360 to 510 writes a second.
+- MongoDB: an agent record's body is no longer copied into the filter fields
+  and their index. A 500 KB tool output was stored twice and indexed. Records
+  written by earlier releases are read as before.
+- The MongoDB backend's storage layout is stable and part of the 1.0 promise,
+  as are the other backends'.
 
 ### Added
 
+- PostgreSQL and MongoDB record a storage format for each collection, and
+  refuse a collection in a newer format than they know, naming it and saying
+  to upgrade. A collection made before 0.28.0 is format 1. On PostgreSQL the
+  first 0.28 process adds a `format` column to `recall_collections`; a role
+  that may not alter the table reads every collection as format 1. Releases
+  before 0.28.0 do not check the format.
 - Go: `recall.Unavailable` says whether an error is an outage, and a backend
   can add what its driver knows with the optional `AvailabilityBackend`. The
   polign, pgvector and MongoDB backends do.

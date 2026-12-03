@@ -13,13 +13,28 @@
 // Metadata is stored twice: whole, as JSON, so it reads back exactly as it
 // was written, and as a list of {k, v} pairs of its scalar fields, which is
 // what filters match. Recall's field names may contain dots, which MongoDB
-// would read as paths; as pair keys they are plain strings.
+// would read as paths; as pair keys they are plain strings. An agent
+// record's body, which can be a large tool output, is left out of the pairs:
+// nothing filters on it.
 //
-// On a replica set or a sharded cluster, an agent write fenced by its lease
-// runs in a transaction that also writes the lease document, so a takeover
-// and a late write conflict and only one commits. A standalone server has no
-// transactions; the lease is then checked just before the write, which
-// narrows the window to one request without closing it.
+// Each registry document carries the storage format its collection was
+// written in (a missing format is format 1). A Recall that finds a newer
+// format than it knows refuses the collection instead of misreading it.
+//
+// On a replica set or a sharded cluster, every write and the move of its
+// collection's revision commit in one transaction, so a crash never leaves
+// new data behind an old revision. An agent write fenced by its lease also
+// writes the lease document in that transaction, so a takeover and a late
+// write conflict and only one commits. A standalone server has no
+// transactions: the revision then moves just after the write, and the lease
+// is checked just before it, which narrows the window to one request
+// without closing it.
+//
+// Every write to a collection moves that collection's one registry
+// document, so writers to the same collection queue on it. On a replica set
+// they conflict and are retried; that is fine for agents and memory written
+// at conversational rates, and a collection per tenant or per team spreads
+// heavier load.
 package mongodb
 
 import (
@@ -54,6 +69,14 @@ const (
 	registryName = "recall_collections"
 	leasesName   = "recall_leases"
 )
+
+// StorageFormat is the newest collection layout this package reads and
+// writes. A registry document without a format field is format 1.
+const StorageFormat = 1
+
+// ErrNewerFormat reports a collection written by a newer Recall, in a
+// layout this one cannot read safely.
+var ErrNewerFormat = errors.New("mongodb: the collection was written by a newer Recall")
 
 // Config selects a server and a database.
 type Config struct {
@@ -273,6 +296,15 @@ type registryDoc struct {
 	Dim      int    `bson:"dim"`
 	Nonce    string `bson:"nonce"`
 	Revision int64  `bson:"revision"`
+	Format   int    `bson:"format,omitempty"`
+}
+
+// checkFormat refuses a collection in a layout newer than StorageFormat.
+func checkFormat(reg registryDoc) error {
+	if reg.Format > StorageFormat {
+		return fmt.Errorf("%w: %s is in storage format %d and this Recall reads up to %d; upgrade Recall", ErrNewerFormat, reg.Name, reg.Format, StorageFormat)
+	}
+	return nil
 }
 
 // lookup finds a collection, or reports it missing without creating it.
@@ -294,6 +326,9 @@ func (b *Backend) lookup(ctx context.Context, collection string) (collectionInfo
 	if err != nil {
 		return collectionInfo{}, false, fmt.Errorf("mongodb: look up collection: %w", err)
 	}
+	if err := checkFormat(reg); err != nil {
+		return collectionInfo{}, false, err
+	}
 	info = collectionInfo{coll: b.db.Collection(reg.Coll), dim: reg.Dim}
 	b.mu.Lock()
 	b.collections[collection] = info
@@ -311,7 +346,7 @@ func (b *Backend) ensureCollection(ctx context.Context, collection string, dim i
 	if _, err := rand.Read(nb[:]); err != nil {
 		return collectionInfo{}, err
 	}
-	reg := registryDoc{Name: collection, Coll: CollectionName(collection), Dim: dim, Nonce: hex.EncodeToString(nb[:])}
+	reg := registryDoc{Name: collection, Coll: CollectionName(collection), Dim: dim, Nonce: hex.EncodeToString(nb[:]), Format: StorageFormat}
 	// The registry document is the creation: whoever inserts it first wins,
 	// and everyone else reads the winner's dimension.
 	if _, err := b.db.Collection(registryName).InsertOne(ctx, reg); err != nil && !mongo.IsDuplicateKeyError(err) {
@@ -319,6 +354,9 @@ func (b *Backend) ensureCollection(ctx context.Context, collection string, dim i
 	}
 	if err := b.db.Collection(registryName).FindOne(ctx, bson.D{{Key: "_id", Value: collection}}).Decode(&reg); err != nil {
 		return collectionInfo{}, fmt.Errorf("mongodb: register collection: %w", err)
+	}
+	if err := checkFormat(reg); err != nil {
+		return collectionInfo{}, err
 	}
 	coll := b.db.Collection(reg.Coll)
 	// Creating an index that exists is a no-op, so racing creators agree.
@@ -368,6 +406,7 @@ func newEvent(id string, values []float32, metadata map[string]any) (event, erro
 	}
 	sort.Strings(keys)
 	e := event{ID: id, V: make([]float64, len(values)), M: string(raw), MD: []pair{}}
+	_, agentRecord := md[agentField]
 	var sq float64
 	for i, v := range values {
 		e.V[i] = float64(v)
@@ -375,6 +414,9 @@ func newEvent(id string, values []float32, metadata map[string]any) (event, erro
 	}
 	e.Norm = math.Sqrt(sq)
 	for _, k := range keys {
+		if agentRecord && k == bodyField {
+			continue
+		}
 		switch v := md[k].(type) {
 		case string, bool, float64:
 			e.MD = append(e.MD, pair{K: k, V: v})
@@ -385,6 +427,13 @@ func newEvent(id string, values []float32, metadata map[string]any) (event, erro
 	}
 	return e, nil
 }
+
+// An agent record's metadata holds agentField, and its JSON body under
+// bodyField. Nothing filters on the body, so it is kept only in the JSON.
+const (
+	agentField = "recall_agent"
+	bodyField  = "body"
+)
 
 func (e event) stored() (recall.StoredVector, error) {
 	md, err := decodeMetadata(e.ID, e.M)
@@ -417,9 +466,10 @@ func metadataOrEmpty(md map[string]any) map[string]any {
 }
 
 // Put upserts one immutable event ID, creating the collection on first use,
-// then moves the collection's revision. The revision moves after the write,
-// so a reader that caches by watermark can at worst cache new data under the
-// old revision, which the next write's revision replaces, and never old data
+// and moves the collection's revision. With transactions both commit
+// together. Without them the revision moves after the write, so a reader
+// that caches by watermark can at worst cache new data under the old
+// revision, which the next write's revision replaces, and never old data
 // under the new one.
 func (b *Backend) Put(ctx context.Context, collection, id string, values []float32, metadata map[string]any) error {
 	return b.put(ctx, collection, id, values, metadata, nil, false)
@@ -454,6 +504,10 @@ var errFenced = fmt.Errorf("%w: write fenced", recall.ErrLeaseLost)
 // and the write itself: the window a takeover must not get through.
 var testHookFencedWrite func()
 
+// testHookAfterWrite, when set, runs after a transactional write and before
+// it commits; an error stands in for a crash there.
+var testHookAfterWrite func() error
+
 func (b *Backend) put(ctx context.Context, collection, id string, values []float32, metadata map[string]any, fence *recall.Fence, createOnly bool) error {
 	if ctx == nil {
 		return fmt.Errorf("mongodb: context must not be nil")
@@ -478,7 +532,14 @@ func (b *Backend) put(ctx context.Context, collection, id string, values []float
 	if err != nil {
 		return err
 	}
-	write := func(ctx context.Context) error {
+	bump := func(ctx context.Context) error {
+		if _, err := b.db.Collection(registryName).UpdateOne(ctx, bson.D{{Key: "_id", Value: collection}},
+			bson.D{{Key: "$inc", Value: bson.D{{Key: "revision", Value: 1}}}}); err != nil {
+			return fmt.Errorf("mongodb: put: %w", err)
+		}
+		return nil
+	}
+	insert := func(ctx context.Context) error {
 		if createOnly {
 			if _, err := info.coll.InsertOne(ctx, e); mongo.IsDuplicateKeyError(err) {
 				return fmt.Errorf("%w: %s", recall.ErrRecordExists, id)
@@ -488,17 +549,22 @@ func (b *Backend) put(ctx context.Context, collection, id string, values []float
 		} else if _, err := info.coll.ReplaceOne(ctx, bson.D{{Key: "_id", Value: id}}, e, options.Replace().SetUpsert(true)); err != nil {
 			return fmt.Errorf("mongodb: put: %w", err)
 		}
-		if _, err := b.db.Collection(registryName).UpdateOne(ctx, bson.D{{Key: "_id", Value: collection}},
-			bson.D{{Key: "$inc", Value: bson.D{{Key: "revision", Value: 1}}}}); err != nil {
-			return fmt.Errorf("mongodb: put: %w", err)
-		}
 		return nil
 	}
-	if fence == nil {
-		return write(ctx)
-	}
-	held := leaseHeldBy(collection, fence)
-	if !b.txn {
+	b.mu.Lock()
+	txn := b.txn
+	b.mu.Unlock()
+	if !txn {
+		write := func(ctx context.Context) error {
+			if err := insert(ctx); err != nil {
+				return err
+			}
+			return bump(ctx)
+		}
+		if fence == nil {
+			return write(ctx)
+		}
+		held := leaseHeldBy(collection, fence)
 		n, err := b.db.Collection(leasesName).CountDocuments(ctx, held)
 		if err != nil {
 			return fmt.Errorf("mongodb: check lease: %w", err)
@@ -517,19 +583,32 @@ func (b *Backend) put(ctx context.Context, collection, id string, values []float
 	}
 	defer sess.EndSession(context.Background())
 	_, err = sess.WithTransaction(ctx, func(ctx context.Context) (any, error) {
-		// Writing the lease document, not just reading it, is what makes a
-		// concurrent takeover conflict with this transaction.
-		r, err := b.db.Collection(leasesName).UpdateOne(ctx, held, bson.D{{Key: "$inc", Value: bson.D{{Key: "fenced_writes", Value: 1}}}})
-		if err != nil {
-			return nil, fmt.Errorf("mongodb: check lease: %w", err)
+		if fence != nil {
+			// Writing the lease document, not just reading it, is what makes
+			// a concurrent takeover conflict with this transaction.
+			r, err := b.db.Collection(leasesName).UpdateOne(ctx, leaseHeldBy(collection, fence), bson.D{{Key: "$inc", Value: bson.D{{Key: "fenced_writes", Value: 1}}}})
+			if err != nil {
+				return nil, fmt.Errorf("mongodb: check lease: %w", err)
+			}
+			if r.MatchedCount == 0 {
+				return nil, errFenced
+			}
+			if testHookFencedWrite != nil {
+				testHookFencedWrite()
+			}
 		}
-		if r.MatchedCount == 0 {
-			return nil, errFenced
+		// The revision moves first: writers to one collection conflict on
+		// it, and a conflict found before the insert costs less to retry.
+		if err := bump(ctx); err != nil {
+			return nil, err
 		}
-		if testHookFencedWrite != nil {
-			testHookFencedWrite()
+		if err := insert(ctx); err != nil {
+			return nil, err
 		}
-		return nil, write(ctx)
+		if testHookAfterWrite != nil {
+			return nil, testHookAfterWrite()
+		}
+		return nil, nil
 	})
 	return err
 }

@@ -13,6 +13,10 @@
 // Every write increments its collection's revision under a row lock, which
 // serializes writers to one collection. Agent memory is written at the pace
 // of a conversation, where that costs nothing; a bulk loader would notice.
+//
+// Each collection's row in recall_collections carries the storage format its
+// table was written in. A Recall that finds a newer format than it knows
+// refuses the collection instead of misreading it.
 package pgvector
 
 import (
@@ -73,7 +77,23 @@ type Backend struct {
 	mu          sync.Mutex
 	ready       bool
 	iterative   bool // pgvector 0.8.0 or later: HNSW scans can keep going until a filter is satisfied
+	formatCol   bool // recall_collections has a format column
 	collections map[string]collectionInfo
+}
+
+// StorageFormat is the newest collection layout this package reads and
+// writes. A collection without a recorded format is format 1.
+const StorageFormat = 1
+
+// ErrNewerFormat reports a collection written by a newer Recall, in a
+// layout this one cannot read safely.
+var ErrNewerFormat = errors.New("pgvector: the collection was written by a newer Recall")
+
+func checkFormat(collection string, format int) error {
+	if format > StorageFormat {
+		return fmt.Errorf("%w: %s is in storage format %d and this Recall reads up to %d; upgrade Recall", ErrNewerFormat, collection, format, StorageFormat)
+	}
+	return nil
 }
 
 type collectionInfo struct {
@@ -276,6 +296,27 @@ func (b *Backend) ensureReady(ctx context.Context) error {
 			return fmt.Errorf("pgvector: bootstrap: %w", err)
 		}
 	}
+	// Tables made before 0.28 have no format column. Adding it takes a lock
+	// and the table owner's privilege, so it is added only when missing, and
+	// a role that may not add it reads every collection as format 1.
+	var hasFormat bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.columns
+		WHERE table_schema = $1 AND table_name = 'recall_collections' AND column_name = 'format')`, b.schema).Scan(&hasFormat); err != nil {
+		return fmt.Errorf("pgvector: bootstrap: %w", err)
+	}
+	if !hasFormat {
+		sp, err := tx.Begin(ctx)
+		if err != nil {
+			return fmt.Errorf("pgvector: bootstrap: %w", err)
+		}
+		if _, err := sp.Exec(ctx, "ALTER TABLE "+b.qualified("recall_collections")+" ADD COLUMN IF NOT EXISTS format integer NOT NULL DEFAULT 1"); err != nil {
+			_ = sp.Rollback(ctx)
+		} else if err := sp.Commit(ctx); err != nil {
+			return fmt.Errorf("pgvector: bootstrap: %w", err)
+		} else {
+			hasFormat = true
+		}
+	}
 	var version string
 	if err := tx.QueryRow(ctx, "SELECT extversion FROM pg_extension WHERE extname = 'vector'").Scan(&version); err != nil {
 		return fmt.Errorf("pgvector: read extension version: %w", err)
@@ -284,6 +325,7 @@ func (b *Backend) ensureReady(ctx context.Context) error {
 		return fmt.Errorf("pgvector: bootstrap: %w", err)
 	}
 	b.iterative = atLeast(version, 0, 8)
+	b.formatCol = hasFormat
 	b.ready = true
 	return nil
 }
@@ -313,17 +355,30 @@ func (b *Backend) lookup(ctx context.Context, collection string) (collectionInfo
 	if ok {
 		return info, true, nil
 	}
-	err := b.pool.QueryRow(ctx, "SELECT tbl, dim FROM "+b.qualified("recall_collections")+" WHERE name = $1", collection).Scan(&info.table, &info.dim)
+	var format int
+	err := b.pool.QueryRow(ctx, "SELECT tbl, dim, "+b.formatExpr()+" FROM "+b.qualified("recall_collections")+" WHERE name = $1", collection).Scan(&info.table, &info.dim, &format)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return collectionInfo{}, false, nil
 	}
 	if err != nil {
 		return collectionInfo{}, false, fmt.Errorf("pgvector: look up collection: %w", err)
 	}
+	if err := checkFormat(collection, format); err != nil {
+		return collectionInfo{}, false, err
+	}
 	b.mu.Lock()
 	b.collections[collection] = info
 	b.mu.Unlock()
 	return info, true, nil
+}
+
+// formatExpr selects a collection's storage format, 1 where it is not
+// recorded.
+func (b *Backend) formatExpr() string {
+	if b.formatCol {
+		return "format"
+	}
+	return "1"
 }
 
 // ensureCollection finds or creates a collection's table for vectors of dim.
@@ -341,9 +396,13 @@ func (b *Backend) ensureCollection(ctx context.Context, collection string, dim i
 		return collectionInfo{}, fmt.Errorf("pgvector: create collection: %w", err)
 	}
 	// Another process may have created it while this one waited for the lock.
-	err = tx.QueryRow(ctx, "SELECT tbl, dim FROM "+b.qualified("recall_collections")+" WHERE name = $1", collection).Scan(&info.table, &info.dim)
+	var format int
+	err = tx.QueryRow(ctx, "SELECT tbl, dim, "+b.formatExpr()+" FROM "+b.qualified("recall_collections")+" WHERE name = $1", collection).Scan(&info.table, &info.dim, &format)
 	switch {
 	case err == nil:
+		if err := checkFormat(collection, format); err != nil {
+			return collectionInfo{}, err
+		}
 		if err := tx.Commit(ctx); err != nil {
 			return collectionInfo{}, err
 		}

@@ -101,14 +101,29 @@ Things to know:
   the true nearest events, but each search reads the whole filtered
   collection. Agent memory collections hold thousands of events, which is
   fast; a collection of millions is not what this backend is for.
-- Run a replica set (Atlas always is) for agents. On a standalone server
-  there are no transactions, so a fenced agent write is checked just before
-  it lands rather than with it, and listings are not read from one snapshot.
-  A single-node replica set is enough.
+- Run a replica set (Atlas always is). On a replica set each write commits
+  with its collection's revision, the watermark cached reads are checked
+  against. A standalone server has no transactions: a fenced agent write is
+  checked just before it lands rather than with it, listings are not read
+  from one snapshot, and a crash between a write and its revision can leave
+  a cached read stale for up to 30 seconds or until the next write. A
+  single-node replica set is enough.
+- Every write to a collection updates that collection's document in
+  `recall_collections`, so writers to one collection queue there. On a
+  single-node replica set on a laptop, 32 writers at once to one collection
+  made 360 to 510 writes a second, 95% of them within a quarter of a second,
+  with none failing. Use a collection per tenant or per team if one
+  collection would take more.
 - A collection takes its vector size from the first write. Changing embedders
   needs a new collection.
 - Keyword search uses MongoDB's `english` text index, fixed when a collection
   is created.
+- An agent record's body (a working state, a turn, a tool output) is stored
+  once, as JSON, and not indexed, since nothing filters on it.
+- Each collection's document in `recall_collections` records the storage
+  format it was written in. A Recall that finds a newer format than it knows
+  refuses that collection and says to upgrade, instead of misreading it. The
+  PostgreSQL backend does the same.
 
 ## Qdrant
 

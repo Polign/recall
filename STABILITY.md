@@ -13,6 +13,7 @@ arguments, new fields, new backends. Removals and renames are not.
 | Surface | What is covered |
 |---|---|
 | Stored records | The event format (`recall-event-v3`), the fold rules (`recall-fold-v4`), and the agent records (working state, turns, pointers, outputs, actions). A store written by any 0.x release is read by every later release. New fields may appear; existing fields keep their meaning. |
+| Backend storage layouts | How the polign_db, PostgreSQL, MongoDB, Qdrant and local backends lay records out in their databases. A database written by any 0.x release is read by every later release without a migration. The PostgreSQL and MongoDB backends record a storage format per collection from 0.28.0, and a release that meets a newer format than it knows refuses that collection rather than misread it. |
 | Audit bundles | The bundle format and `recall-audit`, which replays a bundle offline. A bundle exported today verifies with every later verifier. |
 | MCP tool contract | The tool names, required arguments and read-only marks of the memory tools in [docs/memory-api-v1.md](docs/memory-api-v1.md). A test in the server fails when a served tool and the document disagree. The State API's tools are beta (below). |
 | `recall serve` HTTP | `/mcp`, `/v1/remember`, `/v1/recall`, `/v1/forget`, `/v1/history`, `/v1/keys`, `/v1/auth/kubernetes`, and the response contract in the same document and in [docs/state-api-v1.md](docs/state-api-v1.md). The State API routes under `/v1/agent/` are beta (below). |
@@ -31,7 +32,6 @@ and the rest) are released alongside.
 |---|---|
 | State API | The contract in [docs/state-api-v1.md](docs/state-api-v1.md): `Client.Resume`, the `Agent` methods, the `agent_*`, `begin_action`, `end_action` and `pending_actions` MCP tools, the HTTP routes under `/v1/agent/` and the `If-Lease` epoch they carry, `ResumedAgent` in Python, `RecallResume.durable` in recall-langgraph, and the wording of the briefing. Actions shipped in 0.21.0 and changed twice in their first week from what a real model did with them. The stored agent records are stable (above); the calls around them are not yet. |
 | Backend interfaces for implementors | `recall.Backend` (Put, List, Search) is stable. The optional capability interfaces (`GetBackend`, `TextSearchBackend`, `WatermarkBackend`, `LeaseBackend`, `FencedBackend`) may gain methods, new ones may appear, and the conformance suite in `backendtest` may add checks a backend has to pass. Using a backend is stable; writing one is not yet. |
-| MongoDB backend | First released in 0.21.0. Its on-disk layout may change before 1.0, with a migration note if it does. |
 | Text extraction | Which facts the extractor draws from a passage, and the default model behind it, may change as the evaluations improve. What is stored, and how it is read back, does not. |
 
 ## Deprecated
