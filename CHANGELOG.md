@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+What to do when upgrading from 0.27 is in [docs/upgrading.md](docs/upgrading.md).
+
 ### Breaking
 
 - The configuration names deprecated in 0.23.0 are gone. Where 0.27 would
@@ -81,8 +83,9 @@ A setup saved by any earlier release is still read, and
 
 ### Changed
 
-- The State API will be part of the 1.0 promise. `STABILITY.md` no longer
-  allows 1.0 to leave it out.
+- The State API is stable: `STABILITY.md` lists it under Stable, with the
+  memory API, from this release. `STABILITY.md` also says what 1.0 promises;
+  writing a backend of your own and text extraction stay beta in 1.0.
 - MongoDB: on a replica set, every write commits together with its
   collection's revision. Before, a memory write and its revision were two
   steps, and a crash between them could leave a running reader's cached

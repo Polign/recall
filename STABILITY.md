@@ -15,10 +15,11 @@ arguments, new fields, new backends. Removals and renames are not.
 | Stored records | The event format (`recall-event-v3`), the fold rules (`recall-fold-v4`), and the agent records (working state, turns, pointers, outputs, actions). A store written by any 0.x release is read by every later release. New fields may appear; existing fields keep their meaning. |
 | Backend storage layouts | How the polign_db, PostgreSQL, MongoDB, Qdrant and local backends lay records out in their databases. A database written by any 0.x release is read by every later release without a migration. The PostgreSQL and MongoDB backends record a storage format per collection from 0.28.0, and a release that meets a newer format than it knows refuses that collection rather than misread it. |
 | Audit bundles | The bundle format and `recall-audit`, which replays a bundle offline. A bundle exported today verifies with every later verifier. |
-| MCP tool contract | The tool names, required arguments and read-only marks of the memory tools in [docs/memory-api-v1.md](docs/memory-api-v1.md). A test in the server fails when a served tool and the document disagree. The State API's tools are beta (below). |
-| `recall serve` HTTP | `/mcp`, `/v1/remember`, `/v1/recall`, `/v1/forget`, `/v1/history`, `/v1/keys`, `/v1/auth/kubernetes`, and the response contract in the same document and in [docs/state-api-v1.md](docs/state-api-v1.md). The State API routes under `/v1/agent/` are beta (below). |
-| Python client | The memory calls of `polign_recall.Client` (`remember`, `recall`, `forget`, `ask`, `history`, and the result types they return), as documented in [python/README.md](python/README.md). |
-| Go memory API | The memory methods of `recall.Client` and the types they take and return: remember, recall, forget, history, events, audit export, the registry. |
+| MCP tool contract | The tool names, required arguments and read-only marks of the memory tools in [docs/memory-api-v1.md](docs/memory-api-v1.md) and of the State API tools in [docs/state-api-v1.md](docs/state-api-v1.md). A test in the server fails when a served tool and either document disagree. |
+| State API | The contract in [docs/state-api-v1.md](docs/state-api-v1.md), stable from 0.28.0: the `agent_*`, `begin_action`, `end_action` and `pending_actions` tools and what they answer, the lease and its epoch, positions and `at`, the id rules, the idle release, and the error codes. The wording of the briefing is text for a model and may change; its sections and the data beside it do not. |
+| `recall serve` HTTP | `/mcp`, `/v1/remember`, `/v1/recall`, `/v1/forget`, `/v1/history`, `/v1/keys`, `/v1/auth/kubernetes`, the State API routes under `/v1/agent/`, the `If-Lease` header, and the response contract and error codes in the same two documents. |
+| Python client | `polign_recall.Client`: the memory calls (`remember`, `recall`, `forget`, `ask`, `history`), `resume` and `ResumedAgent`, the result types they return, and `RecallError` with its `code`, as documented in [python/README.md](python/README.md). |
+| Go API | The memory methods of `recall.Client` and the types they take and return: remember, recall, forget, history, events, audit export, the registry. The State API in Go: `Client.Resume`, the `Agent` methods and their types, and the errors they return (`ErrLeaseHeld`, `ErrIDConflict` and the rest). Using a backend (`recall.OpenBackend`, `recall.Backend`). |
 | Configuration | The `recall` commands `mcp`, `serve`, `setup` and `doctor`, their documented flags, and the three database settings every backend and every command share: `-backend` / `RECALL_BACKEND`, `-url` / `RECALL_BACKEND_URL` and `-key` / `RECALL_BACKEND_KEY`, with a backend's other options as query keys on the URL. Recall's own settings under the `RECALL_` prefix: `RECALL_HOME`, `RECALL_COLLECTION`, `RECALL_PREDICATES`, `RECALL_EMBED_MODEL`, `RECALL_EMBED_URL`, `RECALL_EXTRACT_MODEL`. |
 
 ## Beta
@@ -30,9 +31,9 @@ and the rest) are released alongside.
 
 | Surface | Why it is still moving |
 |---|---|
-| State API | The contract in [docs/state-api-v1.md](docs/state-api-v1.md): `Client.Resume`, the `Agent` methods, the `agent_*`, `begin_action`, `end_action` and `pending_actions` MCP tools, the HTTP routes under `/v1/agent/` and the `If-Lease` epoch they carry, `ResumedAgent` in Python, `RecallResume.durable` in recall-langgraph, and the wording of the briefing. Actions shipped in 0.21.0 and changed twice in their first week from what a real model did with them. The stored agent records are stable (above); the calls around them are not yet. |
-| Backend interfaces for implementors | `recall.Backend` (Put, List, Search) is stable. The optional capability interfaces (`GetBackend`, `TextSearchBackend`, `WatermarkBackend`, `LeaseBackend`, `FencedBackend`) may gain methods, new ones may appear, and the conformance suite in `backendtest` may add checks a backend has to pass. Using a backend is stable; writing one is not yet. |
-| Text extraction | Which facts the extractor draws from a passage, and the default model behind it, may change as the evaluations improve. What is stored, and how it is read back, does not. |
+| Backend interfaces for implementors | Using a backend is stable (above). The optional capability interfaces (`GetBackend`, `TextSearchBackend`, `WatermarkBackend`, `LeaseBackend`, `FencedBackend`) may gain methods, new ones may appear, and the conformance suite in `backendtest` may add checks a backend has to pass. Writing a backend of your own stays beta in 1.0. |
+| Text extraction | Which facts the extractor draws from a passage, and the default model behind it, may change as the evaluations improve. What is stored, and how it is read back, does not. This stays beta in 1.0. |
+| Integrations | recall-langgraph, recall-openai-agents, recall-livekit, recall-vapi, recall-pydantic-ai, the Hermes and OpenClaw plugins and the Helm chart have versions and changelogs of their own. Recall 1.0 does not make them 1.0. |
 
 ## Deprecated
 
@@ -78,10 +79,20 @@ Removal happens in a minor release, under a **Breaking** heading in
 1. Four weeks with no breaking change to a stable surface above.
 2. At least one team outside Polign running Recall for real work has upgraded
    across a release on the stable surfaces without changing their code.
-3. The State API, which is part of the 1.0 promise, has gone the same four
-   weeks with no breaking change and is listed under Stable.
+3. The State API, listed under Stable since 0.28.0, has gone the same four
+   weeks with no breaking change.
 4. The release checks above have been blocking CI for the whole period.
 5. Nothing is listed under Deprecated above, so 1.0 ships one set of names
    and no deprecation warnings.
 
 Until then, the version number says 0.x and this file says what that means.
+
+## What 1.0 promises
+
+Everything under Stable, unchanged from the last 0.x release, for every 1.x
+release: a 1.x release adds and fixes, and never removes, renames or changes
+the meaning of a stable surface. A store written by any release is read by
+every later one. Beta surfaces stay beta in 1.0: they may change in a minor
+release, always under a **Breaking** heading with what to do. Moving from
+0.28 to 1.0 needs no change; [docs/upgrading.md](docs/upgrading.md) covers the
+upgrade to 0.28.
