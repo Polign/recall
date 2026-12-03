@@ -94,6 +94,11 @@ A setup saved by any earlier release is still read, and
   written by earlier releases are read as before.
 - The MongoDB backend's storage layout is stable and part of the 1.0 promise,
   as are the other backends'.
+- Releases run the whole CI on the tagged commit, and stop on an open
+  Dependabot alert, before anything is published. The container image is
+  published by the release itself: it was meant to start when the GitHub
+  release appeared, but a release made by the workflow's own token starts no
+  other workflow.
 
 ### Added
 

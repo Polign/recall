@@ -1,14 +1,19 @@
-# Publishes ghcr.io/polign/recall for a released version. Runs by itself when
-# a GitHub release is published (release.yml creates it), or by hand for a
-# version that already exists. The image is built from the tagged source,
+# Publishes ghcr.io/polign/recall for a released version. release.yml calls
+# it once the GitHub release exists; it also runs by hand for a version that
+# already exists. It does not listen for the release being published: a
+# release created with the workflow's GITHUB_TOKEN starts no other workflow. The image is built from the tagged source,
 # smoke-tested against a real polign-server before anything is pushed, then
 # published for both architectures with provenance and an SBOM, signed with
 # Sigstore, and checked to be readable anonymously.
 name: container-release
-run-name: Recall container ${{ inputs.version || github.event.release.tag_name }}
+run-name: Recall container ${{ inputs.version }}
 on:
-  release:
-    types: [published]
+  workflow_call:
+    inputs:
+      version:
+        description: Published release (vX.Y.Z)
+        required: true
+        type: string
   workflow_dispatch:
     inputs:
       version:
@@ -18,7 +23,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: container-${{ inputs.version || github.event.release.tag_name }}
+  group: container-${{ inputs.version }}
   cancel-in-progress: false
 jobs:
   publish:
@@ -28,7 +33,7 @@ jobs:
       packages: write
       id-token: write
     env:
-      RELEASE_TAG: ${{ inputs.version || github.event.release.tag_name }}
+      RELEASE_TAG: ${{ inputs.version }}
     steps:
       # Two checkouts: this workflow's own commit for the tooling (the
       # Dockerfile and the smoke test may be newer than the release), and the
@@ -36,7 +41,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.version || github.event.release.tag_name }}
+          ref: ${{ inputs.version }}
           path: src
       - name: Set image version
         run: |

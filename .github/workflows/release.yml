@@ -14,7 +14,38 @@ permissions:
   contents: read
 
 jobs:
+  # The whole CI, on exactly the tagged commit: tests on every backend, the
+  # upgrade test, govulncheck and the container smoke test. Nothing is
+  # published unless all of it passes, wherever the tag points.
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  # Open Dependabot alerts block a release; dismiss one, with a reason, to
+  # release over it. GITHUB_TOKEN cannot read Dependabot alerts, so this
+  # needs a fine-grained token with read access to them, stored as the
+  # DEPENDABOT_ALERTS_TOKEN secret.
+  dependabot:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: No open Dependabot alerts
+        env:
+          GH_TOKEN: ${{ secrets.DEPENDABOT_ALERTS_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::set the DEPENDABOT_ALERTS_TOKEN secret: a fine-grained token with Dependabot alerts read access to ${GITHUB_REPOSITORY}"
+            exit 1
+          fi
+          open="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/dependabot/alerts?state=open&per_page=100" \
+            --jq '.[] | "\(.security_advisory.severity) \(.dependency.package.ecosystem)/\(.dependency.package.name) \(.html_url)"')"
+          if [ -n "$open" ]; then
+            echo "::error::open Dependabot alerts; fix or dismiss them before releasing"
+            echo "$open"
+            exit 1
+          fi
+
   goreleaser:
+    needs: [ci, dependabot]
     runs-on: ubuntu-24.04
     permissions:
       contents: write # create the release and upload artifacts
@@ -84,6 +115,17 @@ jobs:
           (cd "$work" && sha256sum --check checksums.txt)
           tar -xzf "$work/recall_linux_amd64.tar.gz" -C "$work" recall
           test "$("$work/recall" -version)" = "${GITHUB_REF_NAME#v}"
+
+  # The image, once the release it is built from exists.
+  container:
+    needs: goreleaser
+    uses: ./.github/workflows/container-release.yml
+    with:
+      version: ${{ github.ref_name }}
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
 
   # PyPI trusted publishing: the polign-recall project trusts this repository,
   # this workflow file and the `pypi` environment, so no token is stored.

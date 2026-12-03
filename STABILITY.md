@@ -62,12 +62,14 @@ Removal happens in a minor release, under a **Breaking** heading in
   behavior on purpose; they fix bugs and ship security updates.
 - Security fixes to the binaries and their dependencies ship as a patch
   release of the current minor.
-- Every release is checked before it is tagged: the test suite against
-  polign_db, PostgreSQL and MongoDB, an upgrade test in which older releases
-  write to every backend and this one carries on from what they wrote,
-  `govulncheck` on the source and on the
-  built binary, open Dependabot alerts, and a build and smoke test of the
-  container image. These run in CI on every change.
+- Every release is checked before anything is published: the test suite
+  against polign_db, PostgreSQL, MongoDB and Qdrant, an upgrade test in which
+  older releases write to every backend and this one carries on from what
+  they wrote, `govulncheck` on the source and on the built binary, and a
+  build and smoke test of the container image. These run in CI on every
+  change, and again on the exact commit a release tag points at; the release
+  publishes nothing unless they pass. The release also stops while any
+  Dependabot alert is open.
 
 ## What 1.0 needs
 
