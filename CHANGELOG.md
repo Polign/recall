@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.28.0] - 2026-12-04
+## [0.28.0] - 2026-12-03
 
 What to do when upgrading from 0.27 is in [docs/upgrading.md](docs/upgrading.md).
 
