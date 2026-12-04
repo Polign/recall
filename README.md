@@ -42,6 +42,10 @@ claude mcp add recall -- recall mcp -write      # Claude Code
 [Add to Cursor](https://cursor.com/en/install-mcp?name=recall&config=eyJjb21tYW5kIjoicmVjYWxsIiwiYXJncyI6WyJtY3AiLCItd3JpdGUiXX0%3D) ·
 [Add to VS Code](https://vscode.dev/redirect/mcp/install?name=recall&config=%7B%22command%22%3A%22recall%22%2C%22args%22%3A%5B%22mcp%22%2C%22-write%22%5D%7D) ·
 any other MCP host: command `recall`, arguments `mcp -write` ([details](docs/mcp.md)).
+Without installing anything first, `uvx polign-recall mcp -write` runs the
+same server, which is also how the
+[MCP Registry](https://registry.modelcontextprotocol.io) entry
+`io.github.Polign/recall` starts it.
 
 With nothing configured, memory lives in a local database in
 `~/.local/share/recall`, started on first use and shared by every agent on the
