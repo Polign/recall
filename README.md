@@ -2,16 +2,32 @@
 
 [![Polign/recall MCP server](https://glama.ai/mcp/servers/Polign/recall/badges/score.svg)](https://glama.ai/mcp/servers/Polign/recall)
 
-Recall gives an agent memory and state that survive the conversation and the
-process. Memory is what the agent knows: facts a user stated, with every
-correction kept, so the agent can say what it believes now, what it believed
-before, and why. State is where the agent is: its progress, its notes to its
-next instance, and the tool calls it had in flight, so a run that crashes or
-moves machines resumes from its own records.
+Memory and state for AI agents, kept in a database you run.
 
-Recall is a Go library, a `recall` binary that serves the same operations as
-MCP tools and as HTTP, and a Python client. It stores everything in a
-database you run: polign_db, PostgreSQL, MongoDB or Qdrant. Apache 2.0.
+Most agents forget everything when the conversation ends. The ones that
+remember usually keep a pile of notes: when a user changes their mind, the old
+fact and the new one sit side by side and the agent picks one. When the
+process crashes, the work in progress is gone, and nobody can say whether the
+email it was sending went out. Recall gives an agent memory and state that
+survive the conversation and the process.
+
+- **Facts with corrections**: what a user stated, where a new statement
+  replaces the old one by a rule you can read, and the old one is kept
+- **History**: what the agent believed on any date, how each belief changed,
+  and what changed between two dates
+- **Sources**: the message every fact came from, quoted word for word
+- **Working state**: the agent's goal, plan, progress and notes to its next
+  instance
+- **Tool calls in flight**: each call recorded before it runs, so a crash is
+  visible and the call is not repeated blindly
+- **Shared memory**: many agents and processes on one memory, each inside its
+  own namespace
+
+Memory is what the agent knows. State is where the agent is. Recall is a Go
+library, a `recall` binary that serves the same operations as
+[MCP](https://modelcontextprotocol.io/) tools and as HTTP, and a Python
+client. It stores everything in a database you run: polign_db, PostgreSQL,
+MongoDB or Qdrant. Apache 2.0.
 
 ![Recall, mem0 and Zep answering questions about a user whose facts changed over nine months](docs/demo.gif)
 
@@ -20,12 +36,48 @@ six questions, Claude Opus 5.5 extracting, answering and judging for all three
 systems: Recall 18/18, mem0 18/18, Zep 12/18. Tokens to save one message:
 Recall 3.0k, mem0 12.7k, Zep 14.7k.
 
-Scan for this repository:
+Questions, bug reports and feature requests:
+[GitHub issues](https://github.com/Polign/recall/issues).
 
-<img src="docs/qr-code.png" alt="QR code for https://github.com/Polign/recall" width="160">
+## Table of contents
 
+- [Getting started](#getting-started)
+- [First use](#first-use)
+- [Features](#features)
+  - [Corrections](#corrections)
+  - [History, as-of and diff](#history-as-of-and-diff)
+  - [Sources](#sources)
+  - [Forgetting](#forgetting)
+  - [Vocabulary](#vocabulary)
+  - [Search](#search)
+  - [Agent state and resume](#agent-state-and-resume)
+  - [Tool calls that survive a crash](#tool-calls-that-survive-a-crash)
+  - [Looking at agents from outside](#looking-at-agents-from-outside)
+  - [Serving many agents](#serving-many-agents)
+  - [Audit bundles](#audit-bundles)
+- [Architecture](#architecture)
+- [Scenario: two agents, one customer, one revoked promise](#scenario-two-agents-one-customer-one-revoked-promise)
+- [Guarantees](#guarantees)
+- [Backends](#backends)
+- [Benchmark](#benchmark)
+- [Integrations](#integrations)
+- [Stability](#stability)
+- [Documentation](#documentation)
+- [Usage statistics](#usage-statistics)
 
-## Install
+## Getting started
+
+### Prerequisites
+
+- One of pip (Python 3.10 or later), Homebrew, or Go.
+- An agent host that speaks MCP, such as Claude Code, Cursor or VS Code, if
+  you want an agent to use the memory. The Python client and the Go library
+  need no host.
+
+That is all. No account, no model and no API key are needed to start, and the
+database is included.
+
+### Install
 
 ```sh
 pip install polign-recall          # the Python client, the recall binary, and the database it runs
@@ -33,7 +85,7 @@ brew install polign/tap/recall     # the same for Homebrew
 go install github.com/Polign/recall/cmd/recall@latest   # the binary alone; it fetches the database on first use
 ```
 
-Then give it to the agent you use:
+### Connect an agent
 
 ```sh
 claude mcp add recall -- recall mcp -write      # Claude Code
@@ -47,14 +99,56 @@ same server, which is also how the
 [MCP Registry](https://registry.modelcontextprotocol.io) entry
 `io.github.Polign/recall` starts it.
 
+### Where memory lives
+
 With nothing configured, memory lives in a local database in
 `~/.local/share/recall`, started on first use and shared by every agent on the
-machine. No model and no API key are needed to start. To keep memory in a
+machine. The memories stay there after the agent exits. To keep memory in a
 database you already run, see [Backends](#backends).
 
-## What a correction looks like
+### Add a model (optional)
 
-Every change is kept. Three commands read the record:
+With a model configured, the agent passes plain text and Recall works out the
+facts in it:
+
+```sh
+recall setup -extract-model anthropic:claude-haiku-5-5
+```
+
+Without one, the agent that calls Recall proposes the facts itself, or the
+text is kept as written.
+
+## First use
+
+### From an agent
+
+The agent discovers the tools through MCP. With a model configured, a first
+exchange looks like this:
+
+```text
+You:   "I switched from helix to zed last week."
+Agent: remember("I switched from helix to zed last week")
+```
+
+Later, in a different session, the agent asks before assuming:
+
+```text
+You:   "Open the config in my editor."
+Agent: recall("which editor do I use?")
+→ "user prefers editor: zed" (before: helix)
+```
+
+The answer carries the correction with it: zed, and that it replaced helix.
+When you want something gone:
+
+```text
+You:   "Forget which editor I use."
+Agent: forget("my editor")
+```
+
+### From a terminal
+
+The same memory reads back from a shell, without the agent:
 
 ```text
 $ recall history "which editor do I use"
@@ -82,22 +176,9 @@ Changed between 2026-09-15 00:00 and 2026-10-31 00:00:
 + user preferred editor: zed
 ```
 
-## Why Recall
+### From Python
 
-- **Corrections are records, not overwrites.** A new value replaces the old
-  one by a rule you can read, and every answer arrives with what it replaced.
-- **Any moment is readable.** `as_of`, `history` and `diff` say what the agent
-  believed then and when that changed.
-- **Every answer has a source.** `recall explain` shows the message a fact came
-  from, the rule that decided it, and its history.
-- **Agents resume from records.** A crashed or moved agent gets its working
-  state, recent turns and unfinished tool calls back, not a snapshot.
-- **Your storage, your rules.** Memory lives in a database you already run, and
-  the vocabulary of what gets remembered is yours to define or leave open.
-
-## Quickstart
-
-Python 3.10 or later. Save a preference, then correct it:
+Python 3.10 or later, no model. Save a preference, then correct it:
 
 ```sh
 pip install polign-recall
@@ -129,50 +210,88 @@ PY
 ```
 
 The first client to open `./recall-data` starts a local database for it and
-later clients share it; the memories stay there after the program exits. A
-bare `Client()` uses `~/.local/share/recall`, the memory every agent on the
-machine shares. The [Python client guide](python/README.md) covers the rest:
-plain-text memory with a model, forgetting, history, and resuming an agent.
+later clients share it. A bare `Client()` uses `~/.local/share/recall`, the
+memory every agent on the machine shares. The
+[Python client guide](python/README.md) covers the rest: plain-text memory
+with a model, forgetting, history, and resuming an agent.
 
-## How memory works
+## Features
 
-A memory is a **subject**, a **predicate** and a **typed value**: `user`,
-`prefers_editor`, `neovim`. Predicates live in a registry that says what type
-a value has, whether the predicate holds one value or many, and which
-predicates it contradicts: `dislikes` excludes `likes`, `gave_away` excludes
-`owns`. A single-valued predicate replaces its value on a new statement; a
-multi-valued one accumulates. Forgetting records a withdrawal; nothing is
-deleted. Recall ships [starter registries](docs/reference.md#starter-registries)
-for coding, personal assistant, support, sales and voice agents, and you can
+### Corrections
+
+People change their minds, move house and switch jobs. A memory that only
+adds ends up holding the old fact and the new one, and the agent answers from
+whichever the search ranks first.
+
+In Recall a memory is a **subject**, a **predicate** and a **typed value**:
+`user`, `prefers_editor`, `neovim`. Each predicate says whether it holds one
+value or many. A single-valued predicate replaces its value when a new
+statement arrives; a multi-valued one accumulates. The old statement is kept,
+and every read delivers the correction with the answer: an agent asking for
+`prefers_editor` gets neovim and learns in the same call that it replaced vim,
+and when.
+
+Corrections also cross predicates. Disliking mangoes ends liking them, and
+giving the car away ends owning it. The registry lists which predicates
+exclude which, and a statement can name what it replaces. No model reconciles
+memory on its own: Recall applies the rules, shows the agent what may
+conflict, and records every correction with the statement that made it.
+
+### History, as-of and diff
+
+Because nothing is overwritten, any moment is readable. `history` tells how a
+belief changed, statement by statement. `as_of` answers what was believed at
+an earlier instant, which is the question a dispute or an incident review
+asks. `diff` lists what began and stopped being believed between two instants,
+which is how a reviewer sees what a week changed.
+
+All three are MCP tools for the agent and the CLI commands shown in
+[First use](#from-a-terminal) for people.
+
+### Sources
+
+When a fact is remembered from text, Recall keeps the whole text and stores
+each fact with the excerpt it was drawn from. The excerpt has to appear in the
+text word for word, or the write is refused. `recall explain` then shows, for
+any answer, the message it came from, the rule that decided it, and its
+history. An agent can ask for sources with its answer when the exact wording
+matters.
+
+### Forgetting
+
+Forgetting records a withdrawal. The fact leaves every later answer, and the
+history still shows that it was once believed and when it was withdrawn, so
+forgetting on Wednesday does not change what was believed on Tuesday.
+Withdrawing one value of a multi-valued predicate leaves the others in place.
+
+### Vocabulary
+
+The predicates live in a registry that you can read and change. Recall ships
+[starter registries](docs/reference.md#starter-registries) for coding,
+personal assistant, support, sales and voice agents, and you can
 [change a registry later](docs/reference.md#changing-the-registry) without
 touching what was already remembered.
 
 You do not have to define predicates. With an
 [open vocabulary](docs/reference.md#open-vocabulary) the first use of a
 predicate defines it, and with a model configured the MCP tools take plain
-text and no predicates appear anywhere:
-
-```sh
-recall setup -extract-model anthropic:claude-haiku-5-5
-```
-
-```text
-remember("I switched from helix to zed last week")
-recall("which editor do I use?")  ->  "user prefers editor: zed" (before: helix)
-forget("my editor")
-```
-
-The model decides how each statement is filed. Once filed, replacement follows
-the predicate's rule, every filing is recorded, and a wrong filing is corrected
-with one event that every later answer follows. No model reconciles memory on
-its own: Recall applies the registry's rules, shows what may conflict, and
-lets the agent confirm the rest, so every correction reads back to the rule or
-statement that made it. `recall mcp -typed` serves the typed tools
+text and no predicates appear anywhere. The model decides how each statement
+is filed. Once filed, replacement follows the predicate's rule, every filing
+is recorded, and a wrong filing is corrected with one event that every later
+answer follows. `recall mcp -typed` serves the typed tools
 (`remember(subject, predicate, value)`) instead. The
 [developer reference](docs/reference.md) has the details and the
 [Memory API](docs/memory-api-v1.md) is the contract.
 
-## State
+### Search
+
+A question is matched by words out of the box, and by meaning when an
+embedder is configured. Recall has a built-in embedding model that runs
+locally, and takes OpenAI, Ollama and Voyage models as well. Search results
+are folded before they are returned, so a value that was replaced cannot come
+back as an answer however well it matches the question.
+
+### Agent state and resume
 
 The second half of Recall, with its own contract,
 [docs/state-api-v1.md](docs/state-api-v1.md). An agent writes down where it is
@@ -182,9 +301,7 @@ snapshot:
 - **Working state**: goal, plan, progress, focus, decisions, open questions.
 - **Turns**, verbatim, and large tool **outputs** stored by reference.
 - **Pointers** to where the work lives: a branch, an object key, a process.
-- **Actions**: each tool call that touches the world, recorded before it runs
-  and closed with its result, so a crash between the two is visible and the
-  next resume lists the call as unconfirmed instead of repeating it.
+- **Actions**: each tool call that touches the world.
 
 `Resume` takes a lease on the agent id, so one process acts for an agent at a
 time, rebuilds the context within a token budget, and renders it as one
@@ -231,6 +348,16 @@ with Client(local_dir="./recall-data", agent=True, typed=True) as client:
 
 Without `defer_lease=True`, `resume` raises `lease_held` until the crashed
 process's lease expires ([Python client guide](python/README.md#resuming-an-agent)).
+The [resume example](examples/resume) kills an agent mid-task and continues it
+in a new process.
+
+### Tool calls that survive a crash
+
+An agent that dies between sending an email and writing down that it sent it
+will, on restart, either send it again or never know. Recall records each
+action before it runs and closes it with its result. A crash between the two
+leaves the call open, and the next resume lists it as unconfirmed instead of
+repeating it.
 
 The same operations are MCP tools (`agent_resume`, `update_working_state`,
 `record_turn`, `begin_action`, ...) and, on `recall serve`, HTTP routes at
@@ -240,9 +367,7 @@ process cannot write over its successor. An agent whose holder makes no call
 for five minutes is released, so a crashed caller does not hold it until the
 server restarts; the Python client renews held agents by itself. Errors carry
 codes (`invalid_argument`, `not_found`, `id_conflict`, `backend_unavailable`,
-...) and a `503` is safe to repeat with the same ids. The
-[resume example](examples/resume) kills an agent mid-task and continues it in
-a new process.
+...) and a `503` is safe to repeat with the same ids.
 
 ### Looking at agents from outside
 
@@ -279,7 +404,7 @@ resumes or catches up. `settle` is a write: it takes the agent's lease and is
 refused while the agent's own process holds it. `show -briefing` prints what
 the agent's next process would start from.
 
-## Serving many agents
+### Serving many agents
 
 `recall mcp` is one agent, one process. `recall serve` is the same memory and
 state for many agents over HTTP, each inside the namespace its key names. The
@@ -308,6 +433,157 @@ needs no key either. With `recall serve -substrate-issuer`, the actor's egress
 policy has Substrate's gateway put a short-lived token for that actor in the
 `Authorization` header, and the server gives each actor its own memory. The
 [agent-substrate example](deploy/agent-substrate) runs it on kind.
+
+### Audit bundles
+
+An audit bundle is a file that holds the complete history for a subject, the
+registry used to read it, and an as-of time. Anyone holding the file can
+replay it and get the exact beliefs of that moment, with no database, no
+embedder and no access to your server. `recall-audit` verifies a bundle
+offline. See [docs/audit.md](docs/audit.md).
+
+## Architecture
+
+Recall is a library with a small core. Memory is an append-only log of
+statements. Reading folds the log: the newest statement of a single-valued
+predicate is the belief, the statements of a multi-valued one accumulate, a
+withdrawal removes, and a statement can name other beliefs it replaces.
+"What is believed now" and "what was believed on Tuesday" are the same read
+with a different ceiling.
+
+Each design choice is there for one capability:
+
+| Design choice | What it provides |
+| --- | --- |
+| Append-only event log | Nothing is deleted, so every earlier moment stays readable |
+| Beliefs folded from the log on read | `as_of`, `history` and `diff` always agree with each other and with the current answer |
+| Predicate registry | Replacement follows a written rule, the same way every time, with no model in the loop |
+| Evidence on every text-derived fact | Each answer traces to the words it came from |
+| Lease with an epoch per agent | One process acts for an agent at a time, and a stale one cannot write over its successor |
+| Actions recorded before they run | A crash mid-call is visible instead of silently repeated or lost |
+| Backend interface | Memory lives in a database you already run and back up |
+| Audit bundles with a checksum | A history can be verified offline by someone who does not trust your server |
+
+The `recall` binary puts three faces on the library: `recall mcp` for one
+agent over stdio, `recall serve` for many agents over HTTP, and the CLI for
+people (`history`, `ask`, `diff`, `explain`, `agent`). Two documents are the
+contracts: the [Memory API](docs/memory-api-v1.md) and the
+[State API](docs/state-api-v1.md). The
+[developer reference](docs/reference.md) covers the Go library, the registry
+and the fold in detail.
+
+## Scenario: two agents, one customer, one revoked promise
+
+A support team runs a chat agent and a voice agent. Each has its own process
+and its own conversations, and both share one Recall memory. The steps and
+output below are condensed from the [amend example](examples/amend), which
+runs with no model.
+
+**September 12: the chat agent records a promise**
+
+A rep approves a refund exception for customer 4812 in chat. The chat agent
+remembers the turn and the facts in it, each with the words it came from:
+
+```text
+Chat agent:
+  remember(
+    text="[chat, account 4812] Dana (support): I've approved a refund exception
+          for your annual Pro plan. You can use it past the 30-day window.",
+    statements=[
+      {subject: "customer-4812", predicate: "refund_exception", value: "approved",
+       evidence: "I've approved a refund exception for your annual Pro plan"},
+      {subject: "customer-4812", predicate: "plan", value: "Pro annual",
+       evidence: "your annual Pro plan"}])
+```
+
+**September 20: the voice agent picks it up**
+
+The customer calls to use the exception. The voice agent was not in the chat,
+and reads what the chat agent recorded:
+
+```text
+Voice agent:
+  recall(subject="customer-4812", predicate="refund_exception")
+  → approved (since Sep 12)
+
+  remember(subject="customer-4812", predicate="open_issue",
+    value="refund requested under the 9/12 exception")
+```
+
+**October 4: a support lead revokes the exception**
+
+The chat agent records the revocation once. The voice agent answers from it
+on its next call, with no sync step between them:
+
+```text
+Chat agent:
+  remember(subject="customer-4812", predicate="refund_exception", value="revoked")
+
+Voice agent:
+  recall(subject="customer-4812", predicate="refund_exception")
+  → revoked (since Oct 4)
+
+History of refund_exception for customer-4812:
+  2026-09-12 17:04  asserted  approved
+  2026-10-04 04:19  asserted  revoked
+```
+
+The old fact was not deleted. It was retired, with a timestamp.
+
+**Later: the customer disputes the refund they asked for on September 20**
+
+The question is what the agents believed on the day of the call, and why:
+
+```text
+Voice agent:
+  recall(subject="customer-4812", predicate="refund_exception",
+    as_of="2026-09-20T15:30:00Z", with_sources=true)
+
+  As of 2026-09-20 15:30 UTC, the agents believed: refund_exception = approved
+  True since:  2026-09-12 17:04 UTC
+  Quote:       "I've approved a refund exception for your annual Pro plan"
+  Whole turn:  [chat, account 4812] Dana (support): I've approved a refund exception for your annual Pro plan. You can use it past the 30-day window.
+
+  Today the agents believe: refund_exception = revoked (since 2026-10-04 04:19 UTC)
+```
+
+The request was made while the exception stood, so the company honors it. For
+the dispute file, the team exports what was believed about the customer on
+September 20 as a bundle that anyone can check without their server:
+
+```text
+4 events, digest sha256:audit-v1:55455516ae429f390170aca005ab0b0b721b9afcb2a1b3518f3fdc18db234bf4
+Written to amend-audit.json
+
+Replayed from the file alone as of 2026-09-20 15:30 UTC, digest verified:
+  open_issue        refund requested under the 9/12 exception
+  plan              Pro annual
+  refund_exception  approved
+```
+
+**What happened**: two agents worked from one memory across three weeks. A
+correction made once reached both. The answer to "what did you know, and when"
+came from the record, with the sentence it rested on, and left the building
+as a file a third party can verify.
+
+## Guarantees
+
+- **Nothing is deleted.** A correction and a withdrawal are new records. The
+  statement they replaced stays in the history.
+- **A replaced value does not come back.** Search results are folded before
+  they are returned, whatever ranked first.
+- **Evidence is verbatim.** A fact proposed from text is refused unless its
+  excerpt appears in the text, and an invalid proposal rejects the whole batch
+  before any write.
+- **Namespaces are enforced by the credential.** A request that names another
+  namespace is rejected, never narrowed silently.
+- **One writer per agent.** The lease and its epoch stop a stale process from
+  writing over its successor.
+- **A call in doubt is held.** An action interrupted by a crash is listed as
+  unconfirmed and is not run again until someone settles it.
+- **Retries are safe.** A `503` can be repeated with the same ids.
+- **Old stores keep working.** A store written by any release is read by every
+  later one, with no migration.
 
 ## Backends
 
@@ -379,17 +655,20 @@ written by earlier releases on every backend before a release ships.
 
 ## Documentation
 
-[Developer reference](docs/reference.md) ·
-[Upgrading](docs/upgrading.md) ·
-[Memory API contract](docs/memory-api-v1.md) ·
-[State API contract](docs/state-api-v1.md) ·
-[Backends](docs/backends.md) ·
-[Connecting through MCP](docs/mcp.md) ·
-[Caching memory reads](docs/materialization.md) ·
-[Exporting and replaying history](docs/audit.md) ·
-[What is stable and what is beta](STABILITY.md) ·
-[Development guide](docs/development.md) ·
-[Usage statistics](TELEMETRY.md)
+| Document | Description |
+| --- | --- |
+| [Developer reference](docs/reference.md) | The Go library, memory records and corrections, the registry, embeddings |
+| [Python client guide](python/README.md) | Memory, plain-text memory with a model, history, resuming an agent |
+| [Memory API contract](docs/memory-api-v1.md) | The tools, their arguments, the response fields a client may rely on |
+| [State API contract](docs/state-api-v1.md) | Resume, leases, working state, turns, actions, error codes |
+| [Connecting through MCP](docs/mcp.md) | Host configuration and the environment variables |
+| [Backends](docs/backends.md) | What each database needs and how to add one |
+| [Caching memory reads](docs/materialization.md) | How cached reads stay correct |
+| [Exporting and replaying history](docs/audit.md) | Audit bundles and the offline verifier |
+| [Upgrading](docs/upgrading.md) | What each release asks of you |
+| [What is stable and what is beta](STABILITY.md) | The surfaces you can build on |
+| [Development guide](docs/development.md) | Building and testing Recall |
+| [Usage statistics](TELEMETRY.md) | Every field the heartbeat sends |
 
 ## Usage statistics
 
@@ -404,6 +683,10 @@ off. [TELEMETRY.md](TELEMETRY.md) lists every field.
 If Recall kept your agent from acting on a stale fact, a star on this
 repository helps other people find it. Bugs, questions and ideas go in
 [issues](https://github.com/Polign/recall/issues).
+
+Scan for this repository:
+
+<img src="docs/qr-code.png" alt="QR code for https://github.com/Polign/recall" width="160">
 
 ## License
 
